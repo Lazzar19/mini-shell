@@ -2,10 +2,12 @@ mod candidates;
 mod files;
 mod multiple;
 mod partial;
+mod script;
 
 use std::{
     cell::RefCell,
     io::{self, Write},
+    sync::{Arc, Mutex},
 };
 
 use rustyline::{
@@ -20,6 +22,8 @@ use candidates::command_candidates;
 use files::{file_candidates, present};
 use multiple::AmbiguousTab;
 
+use crate::completion_spec::CompletionSpecs;
+
 struct PendingList {
     line: String,
     position: usize,
@@ -27,13 +31,28 @@ struct PendingList {
 
 pub struct ShellHelper {
     pending_list: RefCell<Option<PendingList>>,
+    specs: Arc<Mutex<CompletionSpecs>>,
 }
 
 impl ShellHelper {
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::with_specs(Arc::new(Mutex::new(CompletionSpecs::new())))
+    }
+
+    pub fn with_specs(specs: Arc<Mutex<CompletionSpecs>>) -> Self {
         Self {
             pending_list: RefCell::new(None),
+            specs,
         }
+    }
+
+    fn registered_completer(&self, command: &str) -> Option<String> {
+        self.specs
+            .lock()
+            .ok()?
+            .completer(command)
+            .map(str::to_string)
     }
 
     /// The first Tab on this input is not a repeat. Later Tabs stay repeats until the input changes.
@@ -94,6 +113,11 @@ impl Completer for ShellHelper {
 
         let names = if completing_command {
             command_candidates(prefix)
+        } else if let Some(command) = command_name(before_word)
+            && let Some(completer) = self.registered_completer(command)
+        {
+            let previous = previous_word(before_word);
+            script::candidates(&completer, prefix, command, previous)
         } else {
             file_candidates(prefix)
         };
@@ -130,6 +154,14 @@ impl Hinter for ShellHelper {
 
 impl Highlighter for ShellHelper {}
 impl Validator for ShellHelper {}
+
+fn command_name(before_word: &str) -> Option<&str> {
+    before_word.split_whitespace().next()
+}
+
+fn previous_word(before_word: &str) -> &str {
+    before_word.split_whitespace().next_back().unwrap_or("")
+}
 
 fn pair(replacement: String) -> Pair {
     Pair {

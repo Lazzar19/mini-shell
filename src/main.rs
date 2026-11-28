@@ -4,6 +4,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::PathBuf,
     process::Command,
+    sync::{Arc, Mutex},
 };
 
 use rustyline::{
@@ -145,8 +146,8 @@ fn main() {
         .bell_style(BellStyle::Audible)
         .completion_type(CompletionType::List)
         .build();
-    let mut specs = CompletionSpecs::new();
-    let helper = ShellHelper::new();
+    let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
+    let helper = ShellHelper::with_specs(Arc::clone(&specs));
     let mut editor = Editor::with_config(config).expect("Failed to create editor");
     editor.set_helper(Some(helper));
 
@@ -216,7 +217,7 @@ fn main() {
             }
             "cd" => change_directory(&tokens[1..], &redirections),
             "complete" => {
-                for line in completion_spec::run(&tokens[1..], &mut specs) {
+                for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
                     let result = match &line {
                         CompleteLine::Stdout(text) => redirections.write_stdout(text),
                         CompleteLine::Stderr(text) => redirections.write_stderr(text),

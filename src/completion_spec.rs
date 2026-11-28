@@ -18,6 +18,10 @@ impl CompletionSpecs {
     pub fn insert(&mut self, command: impl Into<String>, completer: impl Into<String>) {
         self.completers.insert(command.into(), completer.into());
     }
+
+    pub fn completer(&self, command: &str) -> Option<&str> {
+        self.completers.get(command).map(String::as_str)
+    }
 }
 
 pub fn run(args: &[String], specs: &mut CompletionSpecs) -> Vec<CompleteLine> {
