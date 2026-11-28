@@ -59,4 +59,21 @@ mod tests {
 
         let _ = fs::remove_dir_all(&directory);
     }
+
+    #[test]
+    fn empty_stdout_yields_no_candidates() {
+        let directory =
+            std::env::temp_dir().join(format!("mini-shell-completer-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let script = directory.join("completer");
+        fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).unwrap();
+
+        assert!(candidates(script.to_str().unwrap(), "xyz", "docker", "docker").is_empty());
+
+        let _ = fs::remove_dir_all(&directory);
+    }
 }
