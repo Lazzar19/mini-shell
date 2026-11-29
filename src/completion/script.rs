@@ -8,15 +8,24 @@ pub struct Args<'a> {
     pub command: &'a str,
     pub current: &'a str,
     pub previous: &'a str,
+    pub line: &'a str,
+    pub point: usize,
 }
 
-pub fn args<'a>(before_word: &'a str, prefix: &'a str) -> Option<Args<'a>> {
+pub fn args<'a>(
+    before_word: &'a str,
+    prefix: &'a str,
+    line: &'a str,
+    point: usize,
+) -> Option<Args<'a>> {
     let command = before_word.split_whitespace().next()?;
     let previous = before_word.split_whitespace().next_back().unwrap_or("");
     Some(Args {
         command,
         current: prefix,
         previous,
+        line,
+        point,
     })
 }
 
@@ -26,6 +35,8 @@ pub fn candidates(completer: &str, invocation: Args<'_>) -> Vec<String> {
         .arg(invocation.command)
         .arg(invocation.current)
         .arg(invocation.previous)
+        .env("COMP_LINE", invocation.line)
+        .env("COMP_POINT", invocation.point.to_string())
         .stdin(Stdio::null())
         .output()
     else {
@@ -56,7 +67,7 @@ mod tests {
 
     #[test]
     fn passes_command_current_word_and_previous_word() {
-        let invocation = args("git remote", "set").unwrap();
+        let invocation = args("git remote", "set", "git remote set", 14).unwrap();
         assert_eq!(invocation.command, "git");
         assert_eq!(invocation.current, "set");
         assert_eq!(invocation.previous, "remote");
@@ -64,7 +75,7 @@ mod tests {
 
     #[test]
     fn previous_word_is_the_command_when_completing_the_first_argument() {
-        let invocation = args("git", "re").unwrap();
+        let invocation = args("git", "re", "git re", 6).unwrap();
         assert_eq!(invocation.command, "git");
         assert_eq!(invocation.current, "re");
         assert_eq!(invocation.previous, "git");
@@ -72,7 +83,7 @@ mod tests {
 
     #[test]
     fn skips_the_completer_when_there_is_no_command() {
-        assert!(args("", "set").is_none());
+        assert!(args("", "set", "set", 3).is_none());
     }
 
     #[test]
@@ -89,25 +100,44 @@ mod tests {
 
         let _ = candidates(
             script.to_str().unwrap(),
-            Args {
-                command: "git",
-                current: "set",
-                previous: "remote",
-            },
+            invocation("git", "set", "remote", "git remote set", 14),
         );
         let recorded = fs::read_to_string(&capture).unwrap();
         assert_eq!(recorded, "git\nset\nremote\n");
 
         let _ = candidates(
             script.to_str().unwrap(),
-            Args {
-                command: "git",
-                current: "set",
-                previous: "",
-            },
+            invocation("git", "set", "", "git set", 7),
         );
         let recorded = fs::read_to_string(&capture).unwrap();
         assert_eq!(recorded, "git\nset\n\n");
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn sets_comp_line_and_comp_point() {
+        let directory = temp_dir("comp-env");
+        let capture = directory.join("env.txt");
+        let script = write_script(
+            &directory,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n%s\\n' \"$COMP_LINE\" \"$COMP_POINT\" > '{}'\n",
+                capture.display()
+            ),
+        );
+
+        let _ = candidates(
+            script.to_str().unwrap(),
+            invocation("git", "ad", "git", "git ad", 6),
+        );
+        assert_eq!(fs::read_to_string(&capture).unwrap(), "git ad\n6\n");
+
+        let _ = candidates(
+            script.to_str().unwrap(),
+            invocation("git", "ad", "git", "git ad extra", 6),
+        );
+        assert_eq!(fs::read_to_string(&capture).unwrap(), "git ad extra\n6\n");
 
         let _ = fs::remove_dir_all(&directory);
     }
@@ -122,11 +152,7 @@ mod tests {
 
         let names = candidates(
             script.to_str().unwrap(),
-            Args {
-                command: "git",
-                current: "set",
-                previous: "remote",
-            },
+            invocation("git", "set", "remote", "git remote set", 14),
         );
         assert_eq!(names, vec!["set-url".to_string()]);
         assert_eq!(insertion("set", &names).as_deref(), Some("set-url "));
@@ -141,11 +167,7 @@ mod tests {
 
         let names = candidates(
             script.to_str().unwrap(),
-            Args {
-                command: "docker",
-                current: "",
-                previous: "docker",
-            },
+            invocation("docker", "", "docker", "docker ", 7),
         );
         assert_eq!(names, vec!["build".to_string(), "run".to_string()]);
         assert_eq!(
@@ -153,11 +175,7 @@ mod tests {
                 "",
                 &candidates(
                     script.to_str().unwrap(),
-                    Args {
-                        command: "docker",
-                        current: "r",
-                        previous: "docker",
-                    }
+                    invocation("docker", "r", "docker", "docker r", 8),
                 )
             )
             .as_deref(),
@@ -175,16 +193,28 @@ mod tests {
         assert!(
             candidates(
                 script.to_str().unwrap(),
-                Args {
-                    command: "docker",
-                    current: "xyz",
-                    previous: "docker",
-                }
+                invocation("docker", "xyz", "docker", "docker xyz", 10),
             )
             .is_empty()
         );
 
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    fn invocation<'a>(
+        command: &'a str,
+        current: &'a str,
+        previous: &'a str,
+        line: &'a str,
+        point: usize,
+    ) -> Args<'a> {
+        Args {
+            command,
+            current,
+            previous,
+            line,
+            point,
+        }
     }
 
     fn temp_dir(label: &str) -> PathBuf {

@@ -113,7 +113,7 @@ impl Completer for ShellHelper {
 
         let names = if completing_command {
             command_candidates(prefix)
-        } else if let Some(invocation) = script::args(before_word, prefix)
+        } else if let Some(invocation) = script::args(before_word, prefix, line, pos)
             && let Some(completer) = self.registered_completer(invocation.command)
         {
             script::candidates(&completer, invocation)
