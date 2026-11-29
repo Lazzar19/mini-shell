@@ -1,11 +1,31 @@
 use std::process::{Command, Stdio};
 
+/// Arguments passed to a completer registered with `complete -C`.
+///
+/// `argv[1]` is the command name, `argv[2]` the word under the cursor, and
+/// `argv[3]` the word immediately before it, or an empty string when none.
+pub struct Args<'a> {
+    pub command: &'a str,
+    pub current: &'a str,
+    pub previous: &'a str,
+}
+
+pub fn args<'a>(before_word: &'a str, prefix: &'a str) -> Option<Args<'a>> {
+    let command = before_word.split_whitespace().next()?;
+    let previous = before_word.split_whitespace().next_back().unwrap_or("");
+    Some(Args {
+        command,
+        current: prefix,
+        previous,
+    })
+}
+
 /// Runs a registered completer and keeps stdout lines that match `prefix`.
-pub fn candidates(completer: &str, prefix: &str, command: &str, previous: &str) -> Vec<String> {
+pub fn candidates(completer: &str, invocation: Args<'_>) -> Vec<String> {
     let Ok(output) = Command::new(completer)
-        .arg(command)
-        .arg(prefix)
-        .arg(previous)
+        .arg(invocation.command)
+        .arg(invocation.current)
+        .arg(invocation.previous)
         .stdin(Stdio::null())
         .output()
     else {
@@ -19,7 +39,7 @@ pub fn candidates(completer: &str, prefix: &str, command: &str, previous: &str) 
     let mut names: Vec<String> = text
         .lines()
         .map(|line| line.trim_end_matches('\r'))
-        .filter(|line| !line.is_empty() && line.starts_with(prefix))
+        .filter(|line| !line.is_empty() && line.starts_with(invocation.current))
         .filter(|line| !line.contains(char::is_whitespace))
         .map(str::to_string)
         .collect();
@@ -29,29 +49,116 @@ pub fn candidates(completer: &str, prefix: &str, command: &str, previous: &str) 
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
-    use super::candidates;
+    use super::{Args, args, candidates};
     use crate::completion::partial::insertion;
 
     #[test]
-    fn uses_each_stdout_line_as_a_candidate() {
-        let directory =
-            std::env::temp_dir().join(format!("mini-shell-completer-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
-        let script = directory.join("completer");
-        fs::write(&script, "#!/bin/sh\nprintf 'run\\nbuild\\n'\n").unwrap();
-        let mut permissions = fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).unwrap();
+    fn passes_command_current_word_and_previous_word() {
+        let invocation = args("git remote", "set").unwrap();
+        assert_eq!(invocation.command, "git");
+        assert_eq!(invocation.current, "set");
+        assert_eq!(invocation.previous, "remote");
+    }
 
-        let names = candidates(script.to_str().unwrap(), "", "docker", "docker");
+    #[test]
+    fn previous_word_is_the_command_when_completing_the_first_argument() {
+        let invocation = args("git", "re").unwrap();
+        assert_eq!(invocation.command, "git");
+        assert_eq!(invocation.current, "re");
+        assert_eq!(invocation.previous, "git");
+    }
+
+    #[test]
+    fn skips_the_completer_when_there_is_no_command() {
+        assert!(args("", "set").is_none());
+    }
+
+    #[test]
+    fn forwards_the_three_arguments_to_the_completer() {
+        let directory = temp_dir("argv");
+        let capture = directory.join("argv.txt");
+        let script = write_script(
+            &directory,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" \"$2\" \"$3\" > '{}'\n",
+                capture.display()
+            ),
+        );
+
+        let _ = candidates(
+            script.to_str().unwrap(),
+            Args {
+                command: "git",
+                current: "set",
+                previous: "remote",
+            },
+        );
+        let recorded = fs::read_to_string(&capture).unwrap();
+        assert_eq!(recorded, "git\nset\nremote\n");
+
+        let _ = candidates(
+            script.to_str().unwrap(),
+            Args {
+                command: "git",
+                current: "set",
+                previous: "",
+            },
+        );
+        let recorded = fs::read_to_string(&capture).unwrap();
+        assert_eq!(recorded, "git\nset\n\n");
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn completer_can_filter_candidates_by_the_current_word() {
+        let directory = temp_dir("filter");
+        let script = write_script(
+            &directory,
+            "#!/bin/sh\nfor word in add set-url show; do\n  case \"$word\" in\n    \"$2\"*) printf '%s\\n' \"$word\" ;;\n  esac\ndone\n",
+        );
+
+        let names = candidates(
+            script.to_str().unwrap(),
+            Args {
+                command: "git",
+                current: "set",
+                previous: "remote",
+            },
+        );
+        assert_eq!(names, vec!["set-url".to_string()]);
+        assert_eq!(insertion("set", &names).as_deref(), Some("set-url "));
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn uses_each_stdout_line_as_a_candidate() {
+        let directory = temp_dir("lines");
+        let script = write_script(&directory, "#!/bin/sh\nprintf 'run\\nbuild\\n'\n");
+
+        let names = candidates(
+            script.to_str().unwrap(),
+            Args {
+                command: "docker",
+                current: "",
+                previous: "docker",
+            },
+        );
         assert_eq!(names, vec!["build".to_string(), "run".to_string()]);
         assert_eq!(
             insertion(
                 "",
-                &candidates(script.to_str().unwrap(), "r", "docker", "docker")
+                &candidates(
+                    script.to_str().unwrap(),
+                    Args {
+                        command: "docker",
+                        current: "r",
+                        previous: "docker",
+                    }
+                )
             )
             .as_deref(),
             Some("run ")
@@ -62,18 +169,40 @@ mod tests {
 
     #[test]
     fn empty_stdout_yields_no_candidates() {
-        let directory =
-            std::env::temp_dir().join(format!("mini-shell-completer-empty-{}", std::process::id()));
+        let directory = temp_dir("empty");
+        let script = write_script(&directory, "#!/bin/sh\nexit 0\n");
+
+        assert!(
+            candidates(
+                script.to_str().unwrap(),
+                Args {
+                    command: "docker",
+                    current: "xyz",
+                    previous: "docker",
+                }
+            )
+            .is_empty()
+        );
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "mini-shell-completer-{label}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn write_script(directory: &std::path::Path, body: &str) -> PathBuf {
         let script = directory.join("completer");
-        fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(&script, body).unwrap();
         let mut permissions = fs::metadata(&script).unwrap().permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&script, permissions).unwrap();
-
-        assert!(candidates(script.to_str().unwrap(), "xyz", "docker", "docker").is_empty());
-
-        let _ = fs::remove_dir_all(&directory);
+        script
     }
 }

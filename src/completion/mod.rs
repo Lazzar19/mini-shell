@@ -113,11 +113,10 @@ impl Completer for ShellHelper {
 
         let names = if completing_command {
             command_candidates(prefix)
-        } else if let Some(command) = command_name(before_word)
-            && let Some(completer) = self.registered_completer(command)
+        } else if let Some(invocation) = script::args(before_word, prefix)
+            && let Some(completer) = self.registered_completer(invocation.command)
         {
-            let previous = previous_word(before_word);
-            script::candidates(&completer, prefix, command, previous)
+            script::candidates(&completer, invocation)
         } else {
             file_candidates(prefix)
         };
@@ -154,14 +153,6 @@ impl Hinter for ShellHelper {
 
 impl Highlighter for ShellHelper {}
 impl Validator for ShellHelper {}
-
-fn command_name(before_word: &str) -> Option<&str> {
-    before_word.split_whitespace().next()
-}
-
-fn previous_word(before_word: &str) -> &str {
-    before_word.split_whitespace().next_back().unwrap_or("")
-}
 
 fn pair(replacement: String) -> Pair {
     Pair {
