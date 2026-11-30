@@ -47,10 +47,14 @@ pub fn candidates(completer: &str, invocation: Args<'_>) -> Vec<String> {
         return Vec::new();
     };
 
+    from_stdout(&text, invocation.current)
+}
+
+fn from_stdout(text: &str, prefix: &str) -> Vec<String> {
     let mut names: Vec<String> = text
         .lines()
-        .map(|line| line.trim_end_matches('\r'))
-        .filter(|line| !line.is_empty() && line.starts_with(invocation.current))
+        .map(|line| line.trim_end_matches('\r').trim())
+        .filter(|line| !line.is_empty() && line.starts_with(prefix))
         .filter(|line| !line.contains(char::is_whitespace))
         .map(str::to_string)
         .collect();
@@ -62,7 +66,8 @@ pub fn candidates(completer: &str, invocation: Args<'_>) -> Vec<String> {
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
-    use super::{Args, args, candidates};
+    use super::{Args, args, candidates, from_stdout};
+    use crate::completion::multiple::{AmbiguousTab, ambiguous_tab};
     use crate::completion::partial::insertion;
 
     #[test]
@@ -183,6 +188,35 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn lists_multiple_candidates_alphabetically_when_they_share_no_extra_prefix() {
+        let names = from_stdout("add \ncommit \npush\n", "");
+        assert_eq!(
+            names,
+            vec!["add".to_string(), "commit".to_string(), "push".to_string()]
+        );
+        assert_eq!(insertion("", &names), None);
+        assert!(matches!(ambiguous_tab(&names, false), AmbiguousTab::Bell));
+        match ambiguous_tab(&names, true) {
+            AmbiguousTab::Show(line) => assert_eq!(line, "add  commit  push"),
+            AmbiguousTab::Bell => panic!("later tabs should list matches"),
+        }
+    }
+
+    #[test]
+    fn completes_completer_output_to_the_longest_common_prefix() {
+        let names = from_stdout("checkout\ncherry-pick\n", "c");
+        assert_eq!(
+            names,
+            vec!["checkout".to_string(), "cherry-pick".to_string()]
+        );
+        assert_eq!(insertion("c", &names).as_deref(), Some("che"));
+
+        let names = from_stdout("checkout\ncherry-pick\n", "chec");
+        assert_eq!(names, vec!["checkout".to_string()]);
+        assert_eq!(insertion("chec", &names).as_deref(), Some("checkout "));
     }
 
     #[test]
