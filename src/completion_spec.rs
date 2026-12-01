@@ -22,6 +22,10 @@ impl CompletionSpecs {
     pub fn completer(&self, command: &str) -> Option<&str> {
         self.completers.get(command).map(String::as_str)
     }
+
+    pub fn remove(&mut self, command: &str) -> bool {
+        self.completers.remove(command).is_some()
+    }
 }
 
 pub fn run(args: &[String], specs: &mut CompletionSpecs) -> Vec<CompleteLine> {
@@ -31,6 +35,10 @@ pub fn run(args: &[String], specs: &mut CompletionSpecs) -> Vec<CompleteLine> {
 
     if flag == "-C" || flag == "--C" {
         return register(args, specs);
+    }
+
+    if flag == "-r" || flag == "--r" {
+        return unregister(args, specs);
     }
 
     if flag != "-p" && flag != "--p" {
@@ -67,6 +75,28 @@ fn register(args: &[String], specs: &mut CompletionSpecs) -> Vec<CompleteLine> {
     }
 
     Vec::new()
+}
+
+fn unregister(args: &[String], specs: &mut CompletionSpecs) -> Vec<CompleteLine> {
+    let commands = &args[1..];
+    if commands.is_empty() {
+        return vec![CompleteLine::Stderr(
+            "complete: -r: command name required\n".to_string(),
+        )];
+    }
+
+    commands
+        .iter()
+        .filter_map(|command| {
+            if specs.remove(command) {
+                None
+            } else {
+                Some(CompleteLine::Stderr(format!(
+                    "complete: {command}: no completion specification\n"
+                )))
+            }
+        })
+        .collect()
 }
 
 fn format_spec(name: &str, completer: &str) -> String {
@@ -125,6 +155,28 @@ mod tests {
         assert!(matches!(
             git_again.as_slice(),
             [CompleteLine::Stdout(text)] if text == "complete -C '/path/to/git/completer' git\n"
+        ));
+    }
+
+    #[test]
+    fn removes_a_registered_completer() {
+        let mut specs = CompletionSpecs::new();
+        assert!(
+            run(
+                &args(&["-C", "/path/to/completer_script", "git"]),
+                &mut specs
+            )
+            .is_empty()
+        );
+        assert!(specs.completer("git").is_some());
+
+        assert!(run(&args(&["-r", "git"]), &mut specs).is_empty());
+        assert!(specs.completer("git").is_none());
+
+        let lines = run(&args(&["-p", "git"]), &mut specs);
+        assert!(matches!(
+            lines.as_slice(),
+            [CompleteLine::Stderr(text)] if text == "complete: git: no completion specification\n"
         ));
     }
 
