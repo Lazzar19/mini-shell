@@ -3,7 +3,7 @@ use std::{
     io::ErrorKind,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
 
@@ -15,19 +15,29 @@ use rustyline::{
 
 mod completion;
 mod completion_spec;
+mod jobs;
 mod parser;
 mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
+use jobs::{JobTable, split_background};
 use parser::parse_command;
 use redirection::{Redirections, split_redirections};
 
 fn is_builtin(cmd: &str) -> bool {
-    matches!(cmd, "echo" | "exit" | "type" | "pwd" | "cd" | "complete")
+    matches!(
+        cmd,
+        "echo" | "exit" | "type" | "pwd" | "cd" | "complete" | "jobs"
+    )
 }
 
-fn execute_non_builtin_commands(tokens: &[String], redirections: &Redirections) {
+fn execute_non_builtin_commands(
+    tokens: &[String],
+    redirections: &Redirections,
+    job_table: &mut JobTable,
+    background: bool,
+) {
     let Some(command) = tokens.first() else {
         return;
     };
@@ -60,6 +70,22 @@ fn execute_non_builtin_commands(tokens: &[String], redirections: &Redirections) 
             eprintln!("stderr redirect: {}", error);
             return;
         }
+    }
+
+    if background {
+        process.stdin(Stdio::null());
+        match process.spawn() {
+            Ok(child) => {
+                let command_line = tokens.join(" ");
+                let (id, pid) = job_table.add(child, command_line);
+                let _ = redirections.write_stdout(&format!("[{id}] {pid}\n"));
+            }
+            Err(error) => {
+                let _ = redirections
+                    .write_stderr(&format!("failed to execute {}: {}\n", command, error));
+            }
+        }
+        return;
     }
 
     let result = process.status();
@@ -148,6 +174,7 @@ fn main() {
         .build();
     let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
     let helper = ShellHelper::with_specs(Arc::clone(&specs));
+    let mut job_table = JobTable::new();
     let mut editor = Editor::with_config(config).expect("Failed to create editor");
     editor.set_helper(Some(helper));
 
@@ -185,6 +212,14 @@ fn main() {
             }
         };
 
+        let (tokens, background) = match split_background(&tokens) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("{}", error);
+                continue;
+            }
+        };
+
         let (tokens, redirections) = match split_redirections(&tokens) {
             Ok(result) => result,
             Err(error) => {
@@ -216,6 +251,14 @@ fn main() {
                     .write_stdout(&format!("{}\n", env::current_dir().unwrap().display()));
             }
             "cd" => change_directory(&tokens[1..], &redirections),
+            "jobs" => {
+                let listing = job_table.list();
+                if !listing.is_empty()
+                    && let Err(error) = redirections.write_stdout(&listing)
+                {
+                    eprintln!("stdout redirect: {}", error);
+                }
+            }
             "complete" => {
                 for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
                     let result = match &line {
@@ -227,7 +270,7 @@ fn main() {
                     }
                 }
             }
-            _ => execute_non_builtin_commands(&tokens, &redirections),
+            _ => execute_non_builtin_commands(&tokens, &redirections, &mut job_table, background),
         }
     }
 }
@@ -239,5 +282,10 @@ mod tests {
     #[test]
     fn complete_is_a_shell_builtin() {
         assert!(is_builtin("complete"));
+    }
+
+    #[test]
+    fn jobs_is_a_shell_builtin() {
+        assert!(is_builtin("jobs"));
     }
 }

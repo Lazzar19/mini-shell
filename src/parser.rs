@@ -49,6 +49,14 @@ pub fn parse_command(input: &str) -> Result<Vec<String>, String> {
                     }
                 }
 
+                '&' => {
+                    if token_started {
+                        tokens.push(std::mem::take(&mut token));
+                    }
+                    tokens.push("&".to_string());
+                    token_started = false;
+                }
+
                 '>' => {
                     if token_started && (token == "1" || token == "2") {
                         let prefix = std::mem::take(&mut token);
@@ -162,6 +170,18 @@ mod tests {
         assert_eq!(
             parse_command("ls 2>>errors.txt").unwrap(),
             vec!["ls", "2>>", "errors.txt"]
+        );
+    }
+
+    #[test]
+    fn parses_a_trailing_background_operator() {
+        assert_eq!(
+            parse_command("sleep 15 &").unwrap(),
+            vec!["sleep", "15", "&"]
+        );
+        assert_eq!(
+            parse_command("sleep 15&").unwrap(),
+            vec!["sleep", "15", "&"]
         );
     }
 }
