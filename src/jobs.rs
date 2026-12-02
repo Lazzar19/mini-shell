@@ -46,13 +46,14 @@ impl JobTable {
     }
 
     pub fn list(&mut self) -> String {
-        self.jobs.retain_mut(Job::is_running);
-
+        let running: Vec<bool> = self.jobs.iter_mut().map(Job::is_running).collect();
         let last = self.jobs.len().saturating_sub(1);
-        self.jobs
+        let listing = self
+            .jobs
             .iter()
+            .zip(running.iter().copied())
             .enumerate()
-            .map(|(index, job)| {
+            .map(|(index, (job, still_running))| {
                 let marker = if index == last {
                     '+'
                 } else if index + 1 == last {
@@ -60,12 +61,25 @@ impl JobTable {
                 } else {
                     ' '
                 };
-                format!(
-                    "[{}]{}  {:<24}{} &\n",
-                    job.id, marker, "Running", job.command
-                )
+                if still_running {
+                    format!(
+                        "[{}]{}  {:<24}{} &\n",
+                        job.id, marker, "Running", job.command
+                    )
+                } else {
+                    format!("[{}]{}  {:<24}{}\n", job.id, marker, "Done", job.command)
+                }
             })
-            .collect()
+            .collect();
+
+        let mut index = 0;
+        self.jobs.retain(|_| {
+            let keep = running[index];
+            index += 1;
+            keep
+        });
+
+        listing
     }
 }
 
@@ -144,6 +158,21 @@ mod tests {
     #[test]
     fn empty_job_table_lists_nothing() {
         let mut table = super::JobTable::new();
+        assert!(table.list().is_empty());
+    }
+
+    #[test]
+    fn lists_a_finished_job_as_done_then_removes_it() {
+        let mut table = super::JobTable::new();
+        let child = std::process::Command::new("true").spawn().unwrap();
+        table.add(child, "true".to_string());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        let first = table.list();
+        assert!(first.contains("Done"));
+        assert!(first.contains("true\n"));
+        assert!(!first.contains("true &\n"));
+
         assert!(table.list().is_empty());
     }
 
