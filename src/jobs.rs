@@ -45,7 +45,17 @@ impl JobTable {
         (id, pid)
     }
 
+    /// Drop finished jobs and return their `Done` lines. Running jobs stay in the table.
+    pub fn reap(&mut self) -> String {
+        self.report(false)
+    }
+
+    /// List every job. Finished jobs print `Done` once, then leave the table.
     pub fn list(&mut self) -> String {
+        self.report(true)
+    }
+
+    fn report(&mut self, include_running: bool) -> String {
         let running: Vec<bool> = self.jobs.iter_mut().map(Job::is_running).collect();
         let last = self.jobs.len().saturating_sub(1);
         let listing = self
@@ -53,23 +63,8 @@ impl JobTable {
             .iter()
             .zip(running.iter().copied())
             .enumerate()
-            .map(|(index, (job, still_running))| {
-                let marker = if index == last {
-                    '+'
-                } else if index + 1 == last {
-                    '-'
-                } else {
-                    ' '
-                };
-                if still_running {
-                    format!(
-                        "[{}]{}  {:<24}{} &\n",
-                        job.id, marker, "Running", job.command
-                    )
-                } else {
-                    format!("[{}]{}  {:<24}{}\n", job.id, marker, "Done", job.command)
-                }
-            })
+            .filter(|(_, (_, still_running))| include_running || !still_running)
+            .map(|(index, (job, still_running))| job.line(marker(index, last), still_running))
             .collect();
 
         let mut index = 0;
@@ -83,7 +78,28 @@ impl JobTable {
     }
 }
 
+fn marker(index: usize, last: usize) -> char {
+    if index == last {
+        '+'
+    } else if index + 1 == last {
+        '-'
+    } else {
+        ' '
+    }
+}
+
 impl Job {
+    fn line(&self, marker: char, still_running: bool) -> String {
+        if still_running {
+            format!(
+                "[{}]{}  {:<24}{} &\n",
+                self.id, marker, "Running", self.command
+            )
+        } else {
+            format!("[{}]{}  {:<24}{}\n", self.id, marker, "Done", self.command)
+        }
+    }
+
     fn is_running(&mut self) -> bool {
         match &mut self.handle {
             Handle::Child(child) => child.try_wait().ok().flatten().is_none(),
@@ -174,6 +190,40 @@ mod tests {
         assert!(!first.contains("true &\n"));
 
         assert!(table.list().is_empty());
+    }
+
+    #[test]
+    fn reaps_every_finished_job_and_leaves_running_ones() {
+        let mut table = super::JobTable::new();
+        table.add(
+            std::process::Command::new("true").spawn().unwrap(),
+            "true".to_string(),
+        );
+        table.add(
+            std::process::Command::new("true").spawn().unwrap(),
+            "true".to_string(),
+        );
+        let (_, pid) = table.add(
+            std::process::Command::new("sleep")
+                .arg("10")
+                .spawn()
+                .unwrap(),
+            "sleep 10".to_string(),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        let finished = table.reap();
+        assert_eq!(finished.matches("Done").count(), 2);
+        assert!(!finished.contains("Running"));
+
+        let remaining = table.list();
+        assert!(remaining.contains("Running"));
+        assert!(remaining.contains("sleep 10 &"));
+        assert!(!remaining.contains("Done"));
+
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
     }
 
     #[test]

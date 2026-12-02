@@ -179,6 +179,11 @@ fn main() {
     editor.set_helper(Some(helper));
 
     loop {
+        let finished = job_table.reap();
+        if !finished.is_empty() {
+            eprint!("{finished}");
+        }
+
         let command = match editor.readline("$ ") {
             Ok(line) => line,
             Err(ReadlineError::Interrupted) => {
