@@ -53,7 +53,12 @@ pub fn parse_command(input: &str) -> Result<Vec<String>, String> {
                     if token_started {
                         tokens.push(std::mem::take(&mut token));
                     }
-                    tokens.push("&".to_string());
+                    if characters.peek() == Some(&'&') {
+                        characters.next();
+                        tokens.push("&&".to_string());
+                    } else {
+                        tokens.push("&".to_string());
+                    }
                     token_started = false;
                 }
 
@@ -182,6 +187,14 @@ mod tests {
         assert_eq!(
             parse_command("sleep 15&").unwrap(),
             vec!["sleep", "15", "&"]
+        );
+    }
+
+    #[test]
+    fn parses_and_lists_with_a_trailing_ampersand() {
+        assert_eq!(
+            parse_command(r#"sleep 15 && echo "done" &"#).unwrap(),
+            vec!["sleep", "15", "&&", "echo", "done", "&"]
         );
     }
 }

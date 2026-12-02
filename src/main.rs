@@ -21,7 +21,7 @@ mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
-use jobs::{JobTable, split_background};
+use jobs::{JobTable, split_and, split_background};
 use parser::parse_command;
 use redirection::{Redirections, split_redirections};
 
@@ -37,14 +37,14 @@ fn execute_non_builtin_commands(
     redirections: &Redirections,
     job_table: &mut JobTable,
     background: bool,
-) {
+) -> bool {
     let Some(command) = tokens.first() else {
-        return;
+        return true;
     };
 
     let Some(path) = locate_executable_files(command) else {
         let _ = redirections.write_stderr(&format!("{}: command not found\n", command));
-        return;
+        return false;
     };
 
     let mut process = Command::new(path);
@@ -57,7 +57,7 @@ fn execute_non_builtin_commands(
         Ok(None) => {}
         Err(error) => {
             eprintln!("stdout redirect: {}", error);
-            return;
+            return false;
         }
     }
 
@@ -68,7 +68,7 @@ fn execute_non_builtin_commands(
         Ok(None) => {}
         Err(error) => {
             eprintln!("stderr redirect: {}", error);
-            return;
+            return false;
         }
     }
 
@@ -78,23 +78,23 @@ fn execute_non_builtin_commands(
             Ok(child) => {
                 let command_line = tokens.join(" ");
                 let (id, pid) = job_table.add(child, command_line);
-                let _ = redirections.write_stdout(&format!("[{id}] {pid}\n"));
+                let _ = redirections.write_stderr(&format!("[{id}] {pid}\n"));
             }
             Err(error) => {
                 let _ = redirections
                     .write_stderr(&format!("failed to execute {}: {}\n", command, error));
+                return false;
             }
         }
-        return;
+        return true;
     }
 
-    let result = process.status();
-
-    match result {
-        Ok(_) => {}
+    match process.status() {
+        Ok(status) => status.success(),
         Err(error) => {
             let _ =
                 redirections.write_stderr(&format!("failed to execute {}: {}\n", command, error));
+            false
         }
     }
 }
@@ -228,49 +228,142 @@ fn main() {
             }
         };
 
-        let Some(cmd) = tokens.first().map(String::as_str) else {
-            continue;
+        let segments = match split_and(&tokens) {
+            Ok(segments) => segments,
+            Err(error) => {
+                eprintln!("{}", error);
+                continue;
+            }
         };
 
-        match cmd {
-            "exit" => break,
-            "echo" => {
-                let output = tokens[1..].join(" ");
+        if background {
+            start_background(&tokens, &segments, &redirections, &mut job_table);
+            continue;
+        }
 
-                if let Err(error) = redirections.write_stdout(&format!("{output}\n")) {
-                    eprintln!("stdout redirect: {}", error);
+        let mut should_exit = false;
+        for segment in &segments {
+            match run_segment(segment, &redirections, &mut job_table, &specs) {
+                Step::Next(true) => {}
+                Step::Next(false) => break,
+                Step::Exit => {
+                    should_exit = true;
+                    break;
                 }
             }
-            "type" => {
-                for arg in &tokens[1..] {
-                    func_type(arg, &redirections);
+        }
+        if should_exit {
+            break;
+        }
+    }
+}
+
+enum Step {
+    Next(bool),
+    Exit,
+}
+
+fn run_segment(
+    tokens: &[String],
+    redirections: &Redirections,
+    job_table: &mut JobTable,
+    specs: &Arc<Mutex<CompletionSpecs>>,
+) -> Step {
+    let Some(cmd) = tokens.first().map(String::as_str) else {
+        return Step::Next(true);
+    };
+
+    match cmd {
+        "exit" => Step::Exit,
+        "echo" => {
+            let output = tokens[1..].join(" ");
+            if let Err(error) = redirections.write_stdout(&format!("{output}\n")) {
+                eprintln!("stdout redirect: {}", error);
+                Step::Next(false)
+            } else {
+                Step::Next(true)
+            }
+        }
+        "type" => {
+            for arg in &tokens[1..] {
+                func_type(arg, redirections);
+            }
+            Step::Next(true)
+        }
+        "pwd" => {
+            let _ =
+                redirections.write_stdout(&format!("{}\n", env::current_dir().unwrap().display()));
+            Step::Next(true)
+        }
+        "cd" => {
+            change_directory(&tokens[1..], redirections);
+            Step::Next(true)
+        }
+        "jobs" => {
+            let listing = job_table.list();
+            if !listing.is_empty()
+                && let Err(error) = redirections.write_stdout(&listing)
+            {
+                eprintln!("stdout redirect: {}", error);
+            }
+            Step::Next(true)
+        }
+        "complete" => {
+            for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
+                let result = match &line {
+                    CompleteLine::Stdout(text) => redirections.write_stdout(text),
+                    CompleteLine::Stderr(text) => redirections.write_stderr(text),
+                };
+                if let Err(error) = result {
+                    eprintln!("complete: {error}");
                 }
             }
-            "pwd" => {
-                let _ = redirections
-                    .write_stdout(&format!("{}\n", env::current_dir().unwrap().display()));
-            }
-            "cd" => change_directory(&tokens[1..], &redirections),
-            "jobs" => {
-                let listing = job_table.list();
-                if !listing.is_empty()
-                    && let Err(error) = redirections.write_stdout(&listing)
-                {
-                    eprintln!("stdout redirect: {}", error);
-                }
-            }
-            "complete" => {
-                for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
-                    let result = match &line {
-                        CompleteLine::Stdout(text) => redirections.write_stdout(text),
-                        CompleteLine::Stderr(text) => redirections.write_stderr(text),
-                    };
-                    if let Err(error) = result {
-                        eprintln!("complete: {error}");
+            Step::Next(true)
+        }
+        _ => Step::Next(execute_non_builtin_commands(
+            tokens,
+            redirections,
+            job_table,
+            false,
+        )),
+    }
+}
+
+fn start_background(
+    tokens: &[String],
+    segments: &[Vec<String>],
+    redirections: &Redirections,
+    job_table: &mut JobTable,
+) {
+    if segments.len() == 1 && !is_builtin(&segments[0][0]) {
+        execute_non_builtin_commands(&segments[0], redirections, job_table, true);
+        return;
+    }
+
+    let command_line = tokens.join(" ");
+    match unsafe { libc::fork() } {
+        -1 => {
+            let _ = redirections.write_stderr("failed to fork background job\n");
+        }
+        0 => {
+            let mut child_jobs = JobTable::new();
+            let child_specs = Arc::new(Mutex::new(CompletionSpecs::new()));
+            let mut ok = true;
+            for segment in segments {
+                match run_segment(segment, redirections, &mut child_jobs, &child_specs) {
+                    Step::Next(true) => {}
+                    Step::Next(false) | Step::Exit => {
+                        ok = false;
+                        break;
                     }
                 }
             }
-            _ => execute_non_builtin_commands(&tokens, &redirections, &mut job_table, background),
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        pid => {
+            let pid = pid as u32;
+            let (id, pid) = job_table.add_pid(pid, command_line);
+            let _ = redirections.write_stderr(&format!("[{id}] {pid}\n"));
         }
     }
 }

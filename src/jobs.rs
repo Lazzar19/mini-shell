@@ -1,9 +1,14 @@
 use std::process::Child;
 
+enum Handle {
+    Child(Child),
+    Pid(u32),
+}
+
 pub struct Job {
     pub id: usize,
     pub command: String,
-    child: Child,
+    handle: Handle,
 }
 
 #[derive(Default)]
@@ -21,16 +26,27 @@ impl JobTable {
     }
 
     pub fn add(&mut self, child: Child, command: String) -> (usize, u32) {
+        let pid = child.id();
+        self.push(Handle::Child(child), command, pid)
+    }
+
+    pub fn add_pid(&mut self, pid: u32, command: String) -> (usize, u32) {
+        self.push(Handle::Pid(pid), command, pid)
+    }
+
+    fn push(&mut self, handle: Handle, command: String, pid: u32) -> (usize, u32) {
         let id = self.next_id;
         self.next_id += 1;
-        let pid = child.id();
-        self.jobs.push(Job { id, command, child });
+        self.jobs.push(Job {
+            id,
+            command,
+            handle,
+        });
         (id, pid)
     }
 
     pub fn list(&mut self) -> String {
-        self.jobs
-            .retain_mut(|job| job.child.try_wait().ok().flatten().is_none());
+        self.jobs.retain_mut(Job::is_running);
 
         let last = self.jobs.len().saturating_sub(1);
         self.jobs
@@ -53,6 +69,21 @@ impl JobTable {
     }
 }
 
+impl Job {
+    fn is_running(&mut self) -> bool {
+        match &mut self.handle {
+            Handle::Child(child) => child.try_wait().ok().flatten().is_none(),
+            Handle::Pid(pid) => {
+                let mut status = 0;
+                match unsafe { libc::waitpid(*pid as i32, &mut status, libc::WNOHANG) } {
+                    0 => true,
+                    _ => false,
+                }
+            }
+        }
+    }
+}
+
 pub fn split_background(tokens: &[String]) -> Result<(Vec<String>, bool), String> {
     if tokens.last().is_some_and(|token| token == "&") {
         let command = tokens[..tokens.len() - 1].to_vec();
@@ -72,14 +103,40 @@ pub fn split_background(tokens: &[String]) -> Result<(Vec<String>, bool), String
     Ok((tokens.to_vec(), false))
 }
 
+pub fn split_and(tokens: &[String]) -> Result<Vec<Vec<String>>, String> {
+    let mut segments = Vec::new();
+    let mut current = Vec::new();
+
+    for token in tokens {
+        if token == "&&" {
+            if current.is_empty() {
+                return Err("syntax error: unexpected '&&'".to_string());
+            }
+            segments.push(std::mem::take(&mut current));
+        } else {
+            current.push(token.clone());
+        }
+    }
+
+    if current.is_empty() {
+        return Err("syntax error: unexpected end of file after '&&'".to_string());
+    }
+
+    segments.push(current);
+    Ok(segments)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::split_background;
+    use super::{split_and, split_background};
+
+    fn tokens(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
 
     #[test]
     fn detects_a_trailing_ampersand() {
-        let tokens = ["sleep", "15", "&"].map(str::to_string);
-        let (command, background) = split_background(&tokens).unwrap();
+        let (command, background) = split_background(&tokens(&["sleep", "15", "&"])).unwrap();
         assert_eq!(command, ["sleep", "15"]);
         assert!(background);
     }
@@ -92,9 +149,27 @@ mod tests {
 
     #[test]
     fn leaves_a_foreground_command_unchanged() {
-        let tokens = ["echo", "Test"].map(str::to_string);
-        let (command, background) = split_background(&tokens).unwrap();
+        let (command, background) = split_background(&tokens(&["echo", "Test"])).unwrap();
         assert_eq!(command, ["echo", "Test"]);
         assert!(!background);
+    }
+
+    #[test]
+    fn splits_an_and_list_before_background() {
+        let (command, background) =
+            split_background(&tokens(&["sleep", "15", "&&", "echo", "done", "&"])).unwrap();
+        assert!(background);
+        assert_eq!(
+            split_and(&command).unwrap(),
+            vec![tokens(&["sleep", "15"]), tokens(&["echo", "done"])]
+        );
+    }
+
+    #[test]
+    fn keeps_a_single_command_as_one_segment() {
+        assert_eq!(
+            split_and(&tokens(&["echo", "done"])).unwrap(),
+            vec![tokens(&["echo", "done"])]
+        );
     }
 }
