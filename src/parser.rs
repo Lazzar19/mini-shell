@@ -49,6 +49,14 @@ pub fn parse_command(input: &str) -> Result<Vec<String>, String> {
                     }
                 }
 
+                '|' => {
+                    if token_started {
+                        tokens.push(std::mem::take(&mut token));
+                    }
+                    tokens.push("|".to_string());
+                    token_started = false;
+                }
+
                 '&' => {
                     if token_started {
                         tokens.push(std::mem::take(&mut token));
@@ -187,6 +195,18 @@ mod tests {
         assert_eq!(
             parse_command("sleep 15&").unwrap(),
             vec!["sleep", "15", "&"]
+        );
+    }
+
+    #[test]
+    fn parses_a_pipe_operator() {
+        assert_eq!(
+            parse_command("cat /tmp/foo/file | wc").unwrap(),
+            vec!["cat", "/tmp/foo/file", "|", "wc"]
+        );
+        assert_eq!(
+            parse_command("cat /tmp/foo/file|wc").unwrap(),
+            vec!["cat", "/tmp/foo/file", "|", "wc"]
         );
     }
 

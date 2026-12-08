@@ -1,9 +1,9 @@
 use std::{
     env,
-    io::ErrorKind,
+    io::{ErrorKind, Read, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex},
 };
 
@@ -17,12 +17,14 @@ mod completion;
 mod completion_spec;
 mod jobs;
 mod parser;
+mod pipeline;
 mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
 use jobs::{JobTable, split_and, split_background};
 use parser::parse_command;
+use pipeline::split_pipeline;
 use redirection::{Redirections, split_redirections};
 
 fn is_builtin(cmd: &str) -> bool {
@@ -225,14 +227,6 @@ fn main() {
             }
         };
 
-        let (tokens, redirections) = match split_redirections(&tokens) {
-            Ok(result) => result,
-            Err(error) => {
-                eprintln!("{}", error);
-                continue;
-            }
-        };
-
         let segments = match split_and(&tokens) {
             Ok(segments) => segments,
             Err(error) => {
@@ -242,13 +236,13 @@ fn main() {
         };
 
         if background {
-            start_background(&tokens, &segments, &redirections, &mut job_table);
+            start_background(&tokens, &segments, &mut job_table, &specs);
             continue;
         }
 
         let mut should_exit = false;
         for segment in &segments {
-            match run_segment(segment, &redirections, &mut job_table, &specs) {
+            match run_and_segment(segment, &mut job_table, &specs) {
                 Step::Next(true) => {}
                 Step::Next(false) => break,
                 Step::Exit => {
@@ -266,6 +260,247 @@ fn main() {
 enum Step {
     Next(bool),
     Exit,
+}
+
+enum Incoming {
+    Inherit,
+    Bytes(Vec<u8>),
+    Pipe(ChildStdout),
+}
+
+fn run_and_segment(
+    tokens: &[String],
+    job_table: &mut JobTable,
+    specs: &Arc<Mutex<CompletionSpecs>>,
+) -> Step {
+    let stages = match split_pipeline(tokens) {
+        Ok(stages) => stages,
+        Err(error) => {
+            eprintln!("{error}");
+            return Step::Next(false);
+        }
+    };
+
+    if stages.len() == 1 {
+        let (tokens, redirections) = match split_redirections(&stages[0]) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("{error}");
+                return Step::Next(false);
+            }
+        };
+        run_segment(&tokens, &redirections, job_table, specs)
+    } else {
+        Step::Next(execute_pipeline(&stages, job_table, specs))
+    }
+}
+
+fn execute_pipeline(
+    stages: &[Vec<String>],
+    job_table: &mut JobTable,
+    specs: &Arc<Mutex<CompletionSpecs>>,
+) -> bool {
+    let mut incoming = Incoming::Inherit;
+    let mut children: Vec<Child> = Vec::new();
+    let last_index = stages.len() - 1;
+
+    for (index, stage) in stages.iter().enumerate() {
+        let last = index == last_index;
+        let (tokens, redirections) = match split_redirections(stage) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("{error}");
+                wait_children(&mut children);
+                return false;
+            }
+        };
+
+        let Some(command) = tokens.first() else {
+            eprintln!("syntax error: empty pipeline stage");
+            wait_children(&mut children);
+            return false;
+        };
+
+        if is_builtin(command) {
+            if last {
+                drain_incoming(incoming);
+                let ok = match run_segment(&tokens, &redirections, job_table, specs) {
+                    Step::Next(ok) => ok,
+                    Step::Exit => false,
+                };
+                wait_children(&mut children);
+                return ok;
+            }
+
+            let bytes = match builtin_stdout_bytes(&tokens, job_table, specs) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    wait_children(&mut children);
+                    return false;
+                }
+            };
+            drain_incoming(incoming);
+            incoming = Incoming::Bytes(bytes);
+            continue;
+        }
+
+        let Some(path) = locate_executable_files(command) else {
+            let _ = redirections.write_stderr(&format!("{command}: command not found\n"));
+            wait_children(&mut children);
+            return false;
+        };
+
+        let mut process = Command::new(path);
+        process.arg0(command).args(&tokens[1..]);
+
+        let stdin_bytes = match apply_incoming_stdin(&mut process, incoming) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("{error}");
+                wait_children(&mut children);
+                return false;
+            }
+        };
+
+        if last {
+            match redirections.open_stdout() {
+                Ok(Some(output_file)) => {
+                    process.stdout(output_file);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("stdout redirect: {error}");
+                    wait_children(&mut children);
+                    return false;
+                }
+            }
+        } else {
+            process.stdout(Stdio::piped());
+        }
+
+        match redirections.open_stderr() {
+            Ok(Some(error_file)) => {
+                process.stderr(error_file);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("stderr redirect: {error}");
+                wait_children(&mut children);
+                return false;
+            }
+        }
+
+        let mut child = match process.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = redirections
+                    .write_stderr(&format!("failed to execute {command}: {error}\n"));
+                wait_children(&mut children);
+                return false;
+            }
+        };
+
+        if let Some(bytes) = stdin_bytes
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            let _ = stdin.write_all(&bytes);
+        }
+
+        if last {
+            let ok = child.wait().map(|status| status.success()).unwrap_or(false);
+            wait_children(&mut children);
+            return ok;
+        }
+
+        incoming = match child.stdout.take() {
+            Some(stdout) => Incoming::Pipe(stdout),
+            None => Incoming::Inherit,
+        };
+        children.push(child);
+    }
+
+    wait_children(&mut children);
+    true
+}
+
+fn apply_incoming_stdin(
+    process: &mut Command,
+    incoming: Incoming,
+) -> Result<Option<Vec<u8>>, String> {
+    match incoming {
+        Incoming::Inherit => Ok(None),
+        Incoming::Bytes(bytes) => {
+            process.stdin(Stdio::piped());
+            Ok(Some(bytes))
+        }
+        Incoming::Pipe(stdout) => {
+            process.stdin(Stdio::from(stdout));
+            Ok(None)
+        }
+    }
+}
+
+fn drain_incoming(incoming: Incoming) {
+    match incoming {
+        Incoming::Inherit | Incoming::Bytes(_) => {}
+        Incoming::Pipe(mut stdout) => {
+            let mut discarded = Vec::new();
+            let _ = stdout.read_to_end(&mut discarded);
+        }
+    }
+}
+
+fn wait_children(children: &mut Vec<Child>) {
+    for mut child in children.drain(..) {
+        let _ = child.wait();
+    }
+}
+
+fn builtin_stdout_bytes(
+    tokens: &[String],
+    job_table: &mut JobTable,
+    specs: &Arc<Mutex<CompletionSpecs>>,
+) -> Result<Vec<u8>, ()> {
+    let command = tokens[0].as_str();
+    match command {
+        "echo" => Ok(format!("{}\n", tokens[1..].join(" ")).into_bytes()),
+        "pwd" => match env::current_dir() {
+            Ok(path) => Ok(format!("{}\n", path.display()).into_bytes()),
+            Err(_) => Err(()),
+        },
+        "type" => {
+            let mut output = Vec::new();
+            for arg in &tokens[1..] {
+                if is_builtin(arg) {
+                    output.extend(format!("{arg} is shell builtin\n").into_bytes());
+                } else if let Some(path) = locate_executable_files(arg) {
+                    output.extend(format!("{arg} is {}\n", path.display()).into_bytes());
+                } else {
+                    let _ = std::io::stderr().write_all(format!("{arg}: not found\n").as_bytes());
+                }
+            }
+            Ok(output)
+        }
+        "cd" => {
+            change_directory(&tokens[1..], &Redirections::none());
+            Ok(Vec::new())
+        }
+        "jobs" => Ok(job_table.list().into_bytes()),
+        "complete" => {
+            let mut output = Vec::new();
+            for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
+                match line {
+                    CompleteLine::Stdout(text) => output.extend(text.into_bytes()),
+                    CompleteLine::Stderr(text) => {
+                        let _ = std::io::stderr().write_all(text.as_bytes());
+                    }
+                }
+            }
+            Ok(output)
+        }
+        "exit" => Ok(Vec::new()),
+        _ => Err(()),
+    }
 }
 
 fn run_segment(
@@ -337,25 +572,31 @@ fn run_segment(
 fn start_background(
     tokens: &[String],
     segments: &[Vec<String>],
-    redirections: &Redirections,
     job_table: &mut JobTable,
+    specs: &Arc<Mutex<CompletionSpecs>>,
 ) {
-    if segments.len() == 1 && !is_builtin(&segments[0][0]) {
-        execute_non_builtin_commands(&segments[0], redirections, job_table, true);
+    if segments.len() == 1
+        && let Ok(stages) = split_pipeline(&segments[0])
+        && stages.len() == 1
+        && let Ok((command_tokens, redirections)) = split_redirections(&stages[0])
+        && command_tokens
+            .first()
+            .is_some_and(|command| !is_builtin(command))
+    {
+        execute_non_builtin_commands(&command_tokens, &redirections, job_table, true);
         return;
     }
 
     let command_line = tokens.join(" ");
     match unsafe { libc::fork() } {
         -1 => {
-            let _ = redirections.write_stderr("failed to fork background job\n");
+            eprintln!("failed to fork background job");
         }
         0 => {
             let mut child_jobs = JobTable::new();
-            let child_specs = Arc::new(Mutex::new(CompletionSpecs::new()));
             let mut ok = true;
             for segment in segments {
-                match run_segment(segment, redirections, &mut child_jobs, &child_specs) {
+                match run_and_segment(segment, &mut child_jobs, specs) {
                     Step::Next(true) => {}
                     Step::Next(false) | Step::Exit => {
                         ok = false;
@@ -368,7 +609,7 @@ fn start_background(
         pid => {
             let pid = pid as u32;
             let (id, pid) = job_table.add_pid(pid, command_line);
-            let _ = redirections.write_stderr(&format!("[{id}] {pid}\n"));
+            eprintln!("[{id}] {pid}");
         }
     }
 }

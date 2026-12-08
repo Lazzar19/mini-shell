@@ -1,6 +1,6 @@
 # mini-shell
 
-A small Unix shell in Rust. It runs an interactive prompt, executes builtins and programs from `PATH`, and supports quoting, redirection, tab completion, background jobs, and `&&` lists.
+A small Unix shell in Rust. It runs an interactive prompt, executes builtins and programs from `PATH`, and supports quoting, redirection, pipes, tab completion, background jobs, and `&&` lists.
 
 ## Requirements
 
@@ -40,6 +40,7 @@ cargo test
 - stdout/stderr redirect: `>`, `>>`, `1>`, `1>>`, `2>`, `2>>`
 - Background jobs: `sleep 15 &` prints `[job] pid` and returns the prompt
 - `&&`: run the next command only if the previous one succeeded (`sleep 1 && echo done &`)
+- Pipes: `cat /tmp/foo/file | wc` connects stdout of one command to stdin of the next
 - External commands looked up on `PATH`
 
 ### Completion
@@ -54,7 +55,6 @@ These are not implemented. They are the next layers a POSIX-like shell usually g
 
 ### Syntax and expansion
 
-- Pipes: `ls \| grep rs`
 - `\|\|` (run the next command only if the previous one failed)
 - `;` to run commands in sequence regardless of status
 - Subshells: `(cd /tmp && pwd)`

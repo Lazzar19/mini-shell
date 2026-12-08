@@ -32,6 +32,10 @@ pub struct Redirections {
 }
 
 impl Redirections {
+    pub(crate) fn none() -> Self {
+        Self::new()
+    }
+
     fn new() -> Self {
         Self {
             stdout: None,
