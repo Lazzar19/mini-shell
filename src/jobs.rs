@@ -14,15 +14,11 @@ pub struct Job {
 #[derive(Default)]
 pub struct JobTable {
     jobs: Vec<Job>,
-    next_id: usize,
 }
 
 impl JobTable {
     pub fn new() -> Self {
-        Self {
-            jobs: Vec::new(),
-            next_id: 1,
-        }
+        Self { jobs: Vec::new() }
     }
 
     pub fn add(&mut self, child: Child, command: String) -> (usize, u32) {
@@ -35,14 +31,22 @@ impl JobTable {
     }
 
     fn push(&mut self, handle: Handle, command: String, pid: u32) -> (usize, u32) {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.smallest_unused_id();
         self.jobs.push(Job {
             id,
             command,
             handle,
         });
+        self.jobs.sort_by_key(|job| job.id);
         (id, pid)
+    }
+
+    fn smallest_unused_id(&self) -> usize {
+        let mut candidate = 1;
+        while self.jobs.iter().any(|job| job.id == candidate) {
+            candidate += 1;
+        }
+        candidate
     }
 
     /// Drop finished jobs and return their `Done` lines. Running jobs stay in the table.
@@ -175,6 +179,33 @@ mod tests {
     fn empty_job_table_lists_nothing() {
         let mut table = super::JobTable::new();
         assert!(table.list().is_empty());
+    }
+
+    #[test]
+    fn recycles_job_numbers_when_the_table_is_empty() {
+        let mut table = super::JobTable::new();
+        let (first, _) = table.add(
+            std::process::Command::new("true").spawn().unwrap(),
+            "sleep 1".to_string(),
+        );
+        let (second, _) = table.add(
+            std::process::Command::new("true").spawn().unwrap(),
+            "sleep 2".to_string(),
+        );
+        assert_eq!(first, 1);
+        assert_eq!(second, 2);
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let done = table.reap();
+        assert!(done.contains("[1]"));
+        assert!(done.contains("[2]"));
+        assert!(table.list().is_empty());
+
+        let (again, _) = table.add(
+            std::process::Command::new("true").spawn().unwrap(),
+            "sleep 10".to_string(),
+        );
+        assert_eq!(again, 1);
     }
 
     #[test]
