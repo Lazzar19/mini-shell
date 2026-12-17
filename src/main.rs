@@ -616,7 +616,8 @@ fn start_background(
 
 #[cfg(test)]
 mod tests {
-    use super::is_builtin;
+    use super::{builtin_stdout_bytes, is_builtin, CompletionSpecs, JobTable};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn complete_is_a_shell_builtin() {
@@ -626,5 +627,34 @@ mod tests {
     #[test]
     fn jobs_is_a_shell_builtin() {
         assert!(is_builtin("jobs"));
+    }
+
+    #[test]
+    fn echo_in_a_pipeline_writes_a_trailing_newline() {
+        let mut job_table = JobTable::new();
+        let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
+        let output = builtin_stdout_bytes(
+            &["echo".to_string(), "apple-orange".to_string()],
+            &mut job_table,
+            &specs,
+        )
+        .unwrap();
+        assert_eq!(output, b"apple-orange\n");
+    }
+
+    #[test]
+    fn type_in_a_pipeline_still_reports_builtins() {
+        let mut job_table = JobTable::new();
+        let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
+        let output = builtin_stdout_bytes(
+            &["type".to_string(), "exit".to_string()],
+            &mut job_table,
+            &specs,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "exit is shell builtin\n"
+        );
     }
 }
