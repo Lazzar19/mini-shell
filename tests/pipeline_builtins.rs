@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::Write,
     process::{Command, Stdio},
 };
@@ -38,5 +39,43 @@ fn pipes_an_external_command_into_type() {
     assert!(
         stdout.contains("exit is shell builtin"),
         "expected type builtin output, got {stdout:?}"
+    );
+}
+
+#[test]
+fn pipes_three_external_commands() {
+    let dir = std::env::temp_dir().join("mini-shell-multi-pipe");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("file");
+    fs::write(&file, "abcde\nf\ng\nextra\nline\n").unwrap();
+
+    let stdout = run_shell(&format!(
+        "cat {} | head -n 3 | wc\nexit\n",
+        file.display()
+    ));
+    let counts: Vec<_> = stdout
+        .split_whitespace()
+        .filter(|word| word.chars().all(|ch| ch.is_ascii_digit()))
+        .collect();
+    assert_eq!(counts, ["3", "3", "10"]);
+}
+
+#[test]
+fn pipes_four_external_commands() {
+    let dir = std::env::temp_dir().join("mini-shell-multi-pipe-ls");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("file"), "hello").unwrap();
+    for name in ["aaa", "zzz1", "zzz2", "zzz3"] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+
+    let stdout = run_shell(&format!(
+        "ls -la {} | tail -n 5 | head -n 3 | grep file\nexit\n",
+        dir.display()
+    ));
+    assert!(
+        stdout.contains("file"),
+        "expected a listing line for file, got {stdout:?}"
     );
 }

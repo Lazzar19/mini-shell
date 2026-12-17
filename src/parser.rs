@@ -208,6 +208,10 @@ mod tests {
             parse_command("cat /tmp/foo/file|wc").unwrap(),
             vec!["cat", "/tmp/foo/file", "|", "wc"]
         );
+        assert_eq!(
+            parse_command("cat /tmp/foo/file | head -n 3 | wc").unwrap(),
+            vec!["cat", "/tmp/foo/file", "|", "head", "-n", "3", "|", "wc"]
+        );
     }
 
     #[test]

@@ -40,7 +40,7 @@ cargo test
 - stdout/stderr redirect: `>`, `>>`, `1>`, `1>>`, `2>`, `2>>`
 - Background jobs: `sleep 15 &` prints `[job] pid` and returns the prompt
 - `&&`: run the next command only if the previous one succeeded (`sleep 1 && echo done &`)
-- Pipes: stdout of one command becomes stdin of the next, including builtins (`echo apple-orange | wc`, `ls | type exit`)
+- Pipes: stdout of one command becomes stdin of the next, including builtins and chains of three or more (`cat file | head -n 3 | wc`, `ls -la dir | tail -n 5 | head -n 3 | grep file`)
 - External commands looked up on `PATH`
 
 ### Completion

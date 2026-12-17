@@ -46,6 +46,37 @@ mod tests {
     }
 
     #[test]
+    fn splits_three_or_more_commands_on_pipes() {
+        assert_eq!(
+            split_pipeline(&tokens(&[
+                "cat",
+                "/tmp/foo/file",
+                "|",
+                "head",
+                "-n",
+                "3",
+                "|",
+                "wc",
+            ]))
+            .unwrap(),
+            vec![
+                tokens(&["cat", "/tmp/foo/file"]),
+                tokens(&["head", "-n", "3"]),
+                tokens(&["wc"]),
+            ]
+        );
+        assert_eq!(
+            split_pipeline(&tokens(&[
+                "ls", "-la", "/tmp/foo", "|", "tail", "-n", "5", "|", "head", "-n", "3", "|",
+                "grep", "file",
+            ]))
+            .unwrap()
+            .len(),
+            4
+        );
+    }
+
+    #[test]
     fn rejects_a_leading_pipe() {
         assert!(split_pipeline(&tokens(&["|", "wc"])).is_err());
     }
