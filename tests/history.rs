@@ -23,10 +23,11 @@ fn run_shell(script: &str) -> String {
 }
 
 #[test]
-fn lists_previous_commands_with_numbers() {
-    let stdout = run_shell("previous_command1\nprevious_command2\nhistory\nexit\n");
+fn lists_previous_commands_including_history_itself() {
+    let stdout = run_shell("echo hello\necho world\ninvalid_command\nhistory\nexit\n");
+    let expected = "    1  echo hello\n    2  echo world\n    3  invalid_command\n    4  history\n";
     assert!(
-        stdout.contains("1   previous_command1\n2   previous_command2\n"),
-        "expected numbered history, got {stdout:?}"
+        stdout.contains(expected),
+        "expected numbered history including history itself, got {stdout:?}"
     );
 }

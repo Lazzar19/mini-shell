@@ -2,7 +2,7 @@ pub fn format_listing(entries: &[String]) -> String {
     entries
         .iter()
         .enumerate()
-        .map(|(index, command)| format!("{:<4}{}\n", index + 1, command))
+        .map(|(index, command)| format!("{:>5}  {}\n", index + 1, command))
         .collect()
 }
 
@@ -13,10 +13,15 @@ mod tests {
     #[test]
     fn numbers_each_previous_command() {
         let listing = format_listing(&[
-            "previous_command1".to_string(),
-            "previous_command2".to_string(),
+            "echo hello".to_string(),
+            "echo world".to_string(),
+            "invalid_command".to_string(),
+            "history".to_string(),
         ]);
-        assert_eq!(listing, "1   previous_command1\n2   previous_command2\n");
+        assert_eq!(
+            listing,
+            "    1  echo hello\n    2  echo world\n    3  invalid_command\n    4  history\n"
+        );
     }
 
     #[test]
