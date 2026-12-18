@@ -24,7 +24,7 @@ mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
-use history::format_listing;
+use history::HistoryLine;
 use jobs::{JobTable, split_and, split_background};
 use parser::parse_command;
 use pipeline::split_pipeline;
@@ -506,7 +506,13 @@ fn builtin_stdout_bytes(
             Ok(Vec::new())
         }
         "jobs" => Ok(job_table.list().into_bytes()),
-        "history" => Ok(format_listing(history).into_bytes()),
+        "history" => match history::run(&tokens[1..], history) {
+            HistoryLine::Stdout(listing) => Ok(listing.into_bytes()),
+            HistoryLine::Stderr(error) => {
+                let _ = std::io::stderr().write_all(error.as_bytes());
+                Err(())
+            }
+        },
         "complete" => {
             let mut output = Vec::new();
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
@@ -570,15 +576,23 @@ fn run_segment(
             }
             Step::Next(true)
         }
-        "history" => {
-            let listing = format_listing(history);
-            if !listing.is_empty()
-                && let Err(error) = redirections.write_stdout(&listing)
-            {
-                eprintln!("stdout redirect: {}", error);
+        "history" => match history::run(&tokens[1..], history) {
+            HistoryLine::Stdout(listing) => {
+                if !listing.is_empty()
+                    && let Err(error) = redirections.write_stdout(&listing)
+                {
+                    eprintln!("stdout redirect: {}", error);
+                    return Step::Next(false);
+                }
+                Step::Next(true)
             }
-            Step::Next(true)
-        }
+            HistoryLine::Stderr(error) => {
+                if let Err(write_error) = redirections.write_stderr(&error) {
+                    eprintln!("history: {write_error}");
+                }
+                Step::Next(false)
+            }
+        },
         "complete" => {
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
                 let result = match &line {

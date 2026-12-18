@@ -31,3 +31,16 @@ fn lists_previous_commands_including_history_itself() {
         "expected numbered history including history itself, got {stdout:?}"
     );
 }
+
+#[test]
+fn lists_only_the_last_n_commands_with_original_numbers() {
+    let stdout = run_shell("echo one\necho two\necho three\necho four\necho test\necho hello\nhistory 2\nexit\n");
+    assert!(
+        stdout.contains("    6  echo hello\n    7  history 2\n"),
+        "expected last two entries with original numbers, got {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("    5  echo test\n    6  echo hello\n    7"),
+        "history 2 should not print earlier commands, got {stdout:?}"
+    );
+}
