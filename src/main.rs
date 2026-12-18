@@ -11,10 +11,12 @@ use rustyline::{
     Config, Editor,
     config::{BellStyle, CompletionType},
     error::ReadlineError,
+    history::{History, SearchDirection},
 };
 
 mod completion;
 mod completion_spec;
+mod history;
 mod jobs;
 mod parser;
 mod pipeline;
@@ -22,15 +24,28 @@ mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
+use history::format_listing;
 use jobs::{JobTable, split_and, split_background};
 use parser::parse_command;
 use pipeline::split_pipeline;
 use redirection::{Redirections, split_redirections};
 
+fn history_entries(history: &dyn History) -> Vec<String> {
+    (0..history.len())
+        .filter_map(|index| {
+            history
+                .get(index, SearchDirection::Forward)
+                .ok()
+                .flatten()
+                .map(|result| result.entry.into_owned())
+        })
+        .collect()
+}
+
 fn is_builtin(cmd: &str) -> bool {
     matches!(
         cmd,
-        "echo" | "exit" | "type" | "pwd" | "cd" | "complete" | "jobs"
+        "echo" | "exit" | "type" | "pwd" | "cd" | "complete" | "jobs" | "history"
     )
 }
 
@@ -235,14 +250,16 @@ fn main() {
             }
         };
 
+        let history = history_entries(editor.history());
+
         if background {
-            start_background(&tokens, &segments, &mut job_table, &specs);
+            start_background(&tokens, &segments, &mut job_table, &specs, &history);
             continue;
         }
 
         let mut should_exit = false;
         for segment in &segments {
-            match run_and_segment(segment, &mut job_table, &specs) {
+            match run_and_segment(segment, &mut job_table, &specs, &history) {
                 Step::Next(true) => {}
                 Step::Next(false) => break,
                 Step::Exit => {
@@ -272,6 +289,7 @@ fn run_and_segment(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    history: &[String],
 ) -> Step {
     let stages = match split_pipeline(tokens) {
         Ok(stages) => stages,
@@ -289,9 +307,9 @@ fn run_and_segment(
                 return Step::Next(false);
             }
         };
-        run_segment(&tokens, &redirections, job_table, specs)
+        run_segment(&tokens, &redirections, job_table, specs, history)
     } else {
-        Step::Next(execute_pipeline(&stages, job_table, specs))
+        Step::Next(execute_pipeline(&stages, job_table, specs, history))
     }
 }
 
@@ -299,6 +317,7 @@ fn execute_pipeline(
     stages: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    history: &[String],
 ) -> bool {
     let mut incoming = Incoming::Inherit;
     let mut children: Vec<Child> = Vec::new();
@@ -324,7 +343,7 @@ fn execute_pipeline(
         if is_builtin(command) {
             if last {
                 drain_incoming(incoming);
-                let ok = match run_segment(&tokens, &redirections, job_table, specs) {
+                let ok = match run_segment(&tokens, &redirections, job_table, specs, history) {
                     Step::Next(ok) => ok,
                     Step::Exit => false,
                 };
@@ -332,7 +351,7 @@ fn execute_pipeline(
                 return ok;
             }
 
-            let bytes = match builtin_stdout_bytes(&tokens, job_table, specs) {
+            let bytes = match builtin_stdout_bytes(&tokens, job_table, specs, history) {
                 Ok(bytes) => bytes,
                 Err(_) => {
                     wait_children(&mut children);
@@ -460,6 +479,7 @@ fn builtin_stdout_bytes(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    history: &[String],
 ) -> Result<Vec<u8>, ()> {
     let command = tokens[0].as_str();
     match command {
@@ -486,6 +506,7 @@ fn builtin_stdout_bytes(
             Ok(Vec::new())
         }
         "jobs" => Ok(job_table.list().into_bytes()),
+        "history" => Ok(format_listing(history).into_bytes()),
         "complete" => {
             let mut output = Vec::new();
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
@@ -508,6 +529,7 @@ fn run_segment(
     redirections: &Redirections,
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    history: &[String],
 ) -> Step {
     let Some(cmd) = tokens.first().map(String::as_str) else {
         return Step::Next(true);
@@ -548,6 +570,15 @@ fn run_segment(
             }
             Step::Next(true)
         }
+        "history" => {
+            let listing = format_listing(history);
+            if !listing.is_empty()
+                && let Err(error) = redirections.write_stdout(&listing)
+            {
+                eprintln!("stdout redirect: {}", error);
+            }
+            Step::Next(true)
+        }
         "complete" => {
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
                 let result = match &line {
@@ -574,6 +605,7 @@ fn start_background(
     segments: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    history: &[String],
 ) {
     if segments.len() == 1
         && let Ok(stages) = split_pipeline(&segments[0])
@@ -596,7 +628,7 @@ fn start_background(
             let mut child_jobs = JobTable::new();
             let mut ok = true;
             for segment in segments {
-                match run_and_segment(segment, &mut child_jobs, specs) {
+                match run_and_segment(segment, &mut child_jobs, specs, history) {
                     Step::Next(true) => {}
                     Step::Next(false) | Step::Exit => {
                         ok = false;
@@ -630,6 +662,11 @@ mod tests {
     }
 
     #[test]
+    fn history_is_a_shell_builtin() {
+        assert!(is_builtin("history"));
+    }
+
+    #[test]
     fn echo_in_a_pipeline_writes_a_trailing_newline() {
         let mut job_table = JobTable::new();
         let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
@@ -637,6 +674,7 @@ mod tests {
             &["echo".to_string(), "apple-orange".to_string()],
             &mut job_table,
             &specs,
+            &[],
         )
         .unwrap();
         assert_eq!(output, b"apple-orange\n");
@@ -650,6 +688,7 @@ mod tests {
             &["type".to_string(), "exit".to_string()],
             &mut job_table,
             &specs,
+            &[],
         )
         .unwrap();
         assert_eq!(
