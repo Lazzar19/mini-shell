@@ -169,3 +169,22 @@ fn histfile_saves_in_memory_history_on_exit() {
 
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn histfile_writes_session_history_including_exit() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-histfile-exit-{}",
+        std::process::id()
+    ));
+    fs::write(&path, "").unwrap();
+
+    let _ = run_shell_with_env(
+        "echo hello\necho world\nexit\n",
+        &[("HISTFILE", path.to_str().unwrap())],
+    );
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert_eq!(written, "echo hello\necho world\nexit\n");
+
+    let _ = fs::remove_file(path);
+}
