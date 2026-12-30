@@ -36,11 +36,12 @@ pub fn load_from_histfile() -> Vec<String> {
     read_history_file(&path).unwrap_or_default()
 }
 
-pub fn save_to_histfile(entries: &[String]) {
+pub fn save_to_histfile(entries: &[String], flushed: usize) {
     let Some(path) = histfile_path() else {
         return;
     };
-    let _ = write_history_file(&path, entries);
+    let start = flushed.min(entries.len());
+    let _ = append_history_file(&path, &entries[start..]);
 }
 
 fn is_file_flag(flag: &str) -> bool {

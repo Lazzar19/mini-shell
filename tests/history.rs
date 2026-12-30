@@ -188,3 +188,25 @@ fn histfile_writes_session_history_including_exit() {
 
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn histfile_appends_new_session_commands_to_an_existing_file() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-histfile-append-exit-{}",
+        std::process::id()
+    ));
+    fs::write(&path, "echo initial_command_1\necho initial_command_2\n").unwrap();
+
+    let _ = run_shell_with_env(
+        "echo new_command\nexit\n",
+        &[("HISTFILE", path.to_str().unwrap())],
+    );
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        written,
+        "echo initial_command_1\necho initial_command_2\necho new_command\nexit\n"
+    );
+
+    let _ = fs::remove_file(path);
+}

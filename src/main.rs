@@ -216,12 +216,12 @@ fn main() {
             }
             Err(ReadlineError::Eof) => {
                 println!("exit");
-                persist_history(editor.history());
+                persist_history(editor.history(), flushed);
                 break;
             }
             Err(err) => {
                 eprintln!("Error reading line: {}", err);
-                persist_history(editor.history());
+                persist_history(editor.history(), flushed);
                 break;
             }
         };
@@ -287,14 +287,14 @@ fn main() {
         }
 
         if should_exit {
-            persist_history(editor.history());
+            persist_history(editor.history(), flushed);
             break;
         }
     }
 }
 
-fn persist_history(history: &dyn History) {
-    history::save_to_histfile(&history_entries(history));
+fn persist_history(history: &dyn History, flushed: usize) {
+    history::save_to_histfile(&history_entries(history), flushed);
 }
 
 enum Step {
