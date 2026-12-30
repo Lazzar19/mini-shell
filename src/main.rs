@@ -194,7 +194,13 @@ fn main() {
     let mut job_table = JobTable::new();
     let mut editor = Editor::with_config(config).expect("Failed to create editor");
     editor.set_helper(Some(helper));
-    let mut flushed = 0;
+    let loaded = history::load_from_histfile();
+    for line in &loaded {
+        if let Err(error) = editor.add_history_entry(line) {
+            eprintln!("Error adding history entry: {}", error);
+        }
+    }
+    let mut flushed = loaded.len();
 
     loop {
         let finished = job_table.reap();
@@ -210,10 +216,12 @@ fn main() {
             }
             Err(ReadlineError::Eof) => {
                 println!("exit");
+                persist_history(editor.history());
                 break;
             }
             Err(err) => {
                 eprintln!("Error reading line: {}", err);
+                persist_history(editor.history());
                 break;
             }
         };
@@ -279,9 +287,14 @@ fn main() {
         }
 
         if should_exit {
+            persist_history(editor.history());
             break;
         }
     }
+}
+
+fn persist_history(history: &dyn History) {
+    history::save_to_histfile(&history_entries(history));
 }
 
 enum Step {

@@ -6,6 +6,7 @@ use std::{
 
 fn run_shell(script: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mini-shell"))
+        .env_remove("HISTFILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

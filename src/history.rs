@@ -1,4 +1,5 @@
 use std::{
+    env,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::Path,
@@ -22,6 +23,24 @@ impl SessionHistory {
     pub fn new(entries: Vec<String>, flushed: usize) -> Self {
         Self { entries, flushed }
     }
+}
+
+pub fn histfile_path() -> Option<String> {
+    env::var("HISTFILE").ok().filter(|path| !path.is_empty())
+}
+
+pub fn load_from_histfile() -> Vec<String> {
+    let Some(path) = histfile_path() else {
+        return Vec::new();
+    };
+    read_history_file(&path).unwrap_or_default()
+}
+
+pub fn save_to_histfile(entries: &[String]) {
+    let Some(path) = histfile_path() else {
+        return;
+    };
+    let _ = write_history_file(&path, entries);
 }
 
 fn is_file_flag(flag: &str) -> bool {
@@ -60,7 +79,7 @@ pub fn run(args: &[String], entries: &[String], flushed: usize) -> HistoryLine {
     }
 }
 
-fn read_history_file(path: &str) -> Result<Vec<String>, String> {
+pub(crate) fn read_history_file(path: &str) -> Result<Vec<String>, String> {
     let contents = fs::read_to_string(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!("history: {path}: No such file or directory\n"),
         ErrorKind::PermissionDenied => format!("history: {path}: Permission denied\n"),
@@ -74,7 +93,7 @@ fn read_history_file(path: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn write_history_file(path: &str, entries: &[String]) -> Result<(), String> {
+pub(crate) fn write_history_file(path: &str, entries: &[String]) -> Result<(), String> {
     let mut contents = entries.join("\n");
     if !entries.is_empty() {
         contents.push('\n');

@@ -5,7 +5,17 @@ use std::{
 };
 
 fn run_shell(script: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mini-shell"))
+    run_shell_with_env(script, &[])
+}
+
+fn run_shell_with_env(script: &str, vars: &[(&str, &str)]) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mini-shell"));
+    command.env_remove("HISTFILE");
+    for (key, value) in vars {
+        command.env(key, value);
+    }
+
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -116,6 +126,46 @@ fn appends_new_session_commands_to_an_existing_file() {
             path.display()
         )
     );
+
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn histfile_loads_commands_on_startup() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-histfile-load-{}",
+        std::process::id()
+    ));
+    fs::write(&path, "echo hello\necho world\n").unwrap();
+
+    let stdout = run_shell_with_env(
+        "history\nexit\n",
+        &[("HISTFILE", path.to_str().unwrap())],
+    );
+    let expected = "    1  echo hello\n    2  echo world\n    3  history\n";
+    assert!(
+        stdout.contains(expected),
+        "expected HISTFILE contents in history, got {stdout:?}"
+    );
+
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn histfile_saves_in_memory_history_on_exit() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-histfile-save-{}",
+        std::process::id()
+    ));
+    fs::write(&path, "echo hello\necho world\n").unwrap();
+
+    let _ = run_shell_with_env(
+        "echo extra\n",
+        &[("HISTFILE", path.to_str().unwrap())],
+    );
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert_eq!(written, "echo hello\necho world\necho extra\n");
 
     let _ = fs::remove_file(path);
 }
