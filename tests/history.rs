@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::Write,
     process::{Command, Stdio},
 };
@@ -43,4 +44,28 @@ fn lists_only_the_last_n_commands_with_original_numbers() {
         !stdout.contains("    5  echo test\n    6  echo hello\n    7"),
         "history 2 should not print earlier commands, got {stdout:?}"
     );
+}
+
+#[test]
+fn reads_commands_from_a_history_file() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-history-r-e2e-{}",
+        std::process::id()
+    ));
+    fs::write(&path, "echo hello\necho world\n").unwrap();
+
+    let stdout = run_shell(&format!(
+        "history -r {}\nhistory\nexit\n",
+        path.display()
+    ));
+    let expected = format!(
+        "    1  history -r {}\n    2  echo hello\n    3  echo world\n    4  history\n",
+        path.display()
+    );
+    assert!(
+        stdout.contains(&expected),
+        "expected file contents after history -r, got {stdout:?}"
+    );
+
+    let _ = fs::remove_file(path);
 }

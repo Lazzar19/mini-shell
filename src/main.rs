@@ -222,7 +222,6 @@ fn main() {
             continue;
         }
 
-        
         if let Err(error) = editor.add_history_entry(command) {
             eprintln!("Error adding history entry: {}", error);
         }
@@ -251,16 +250,17 @@ fn main() {
             }
         };
 
-        let history = history_entries(editor.history());
+        let mut history = history_entries(editor.history());
+        let recorded = history.len();
 
         if background {
-            start_background(&tokens, &segments, &mut job_table, &specs, &history);
+            start_background(&tokens, &segments, &mut job_table, &specs, &mut history);
             continue;
         }
 
         let mut should_exit = false;
         for segment in &segments {
-            match run_and_segment(segment, &mut job_table, &specs, &history) {
+            match run_and_segment(segment, &mut job_table, &specs, &mut history) {
                 Step::Next(true) => {}
                 Step::Next(false) => break,
                 Step::Exit => {
@@ -269,6 +269,12 @@ fn main() {
                 }
             }
         }
+        for line in history.iter().skip(recorded) {
+            if let Err(error) = editor.add_history_entry(line) {
+                eprintln!("Error adding history entry: {}", error);
+            }
+        }
+
         if should_exit {
             break;
         }
@@ -290,7 +296,7 @@ fn run_and_segment(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &[String],
+    history: &mut Vec<String>,
 ) -> Step {
     let stages = match split_pipeline(tokens) {
         Ok(stages) => stages,
@@ -318,7 +324,7 @@ fn execute_pipeline(
     stages: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &[String],
+    history: &mut Vec<String>,
 ) -> bool {
     let mut incoming = Incoming::Inherit;
     let mut children: Vec<Child> = Vec::new();
@@ -480,7 +486,7 @@ fn builtin_stdout_bytes(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &[String],
+    history: &mut Vec<String>,
 ) -> Result<Vec<u8>, ()> {
     let command = tokens[0].as_str();
     match command {
@@ -509,6 +515,10 @@ fn builtin_stdout_bytes(
         "jobs" => Ok(job_table.list().into_bytes()),
         "history" => match history::run(&tokens[1..], history) {
             HistoryLine::Stdout(listing) => Ok(listing.into_bytes()),
+            HistoryLine::Append(lines) => {
+                history.extend(lines);
+                Ok(Vec::new())
+            }
             HistoryLine::Stderr(error) => {
                 let _ = std::io::stderr().write_all(error.as_bytes());
                 Err(())
@@ -536,7 +546,7 @@ fn run_segment(
     redirections: &Redirections,
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &[String],
+    history: &mut Vec<String>,
 ) -> Step {
     let Some(cmd) = tokens.first().map(String::as_str) else {
         return Step::Next(true);
@@ -587,6 +597,10 @@ fn run_segment(
                 }
                 Step::Next(true)
             }
+            HistoryLine::Append(lines) => {
+                history.extend(lines);
+                Step::Next(true)
+            }
             HistoryLine::Stderr(error) => {
                 if let Err(write_error) = redirections.write_stderr(&error) {
                     eprintln!("history: {write_error}");
@@ -620,7 +634,7 @@ fn start_background(
     segments: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &[String],
+    history: &mut Vec<String>,
 ) {
     if segments.len() == 1
         && let Ok(stages) = split_pipeline(&segments[0])
@@ -641,9 +655,10 @@ fn start_background(
         }
         0 => {
             let mut child_jobs = JobTable::new();
+            let mut child_history = history.clone();
             let mut ok = true;
             for segment in segments {
-                match run_and_segment(segment, &mut child_jobs, specs, history) {
+                match run_and_segment(segment, &mut child_jobs, specs, &mut child_history) {
                     Step::Next(true) => {}
                     Step::Next(false) | Step::Exit => {
                         ok = false;
@@ -689,7 +704,7 @@ mod tests {
             &["echo".to_string(), "apple-orange".to_string()],
             &mut job_table,
             &specs,
-            &[],
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(output, b"apple-orange\n");
@@ -703,7 +718,7 @@ mod tests {
             &["type".to_string(), "exit".to_string()],
             &mut job_table,
             &specs,
-            &[],
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(
