@@ -6,7 +6,7 @@ use std::{
 };
 
 const BUILTIN_COMMANDS: &[&str] = &[
-    "echo", "exit", "type", "pwd", "cd", "complete", "jobs", "history",
+    "echo", "exit", "type", "pwd", "cd", "complete", "jobs", "history", "declare",
 ];
 
 pub fn command_candidates(prefix: &str) -> Vec<String> {
@@ -111,7 +111,7 @@ mod tests {
         let names = command_candidates_in("", &[first.clone()]);
         assert_eq!(names.iter().filter(|name| *name == "echo").count(), 1);
         assert!(names.iter().any(|name| name == "mycmd"));
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
 
         let _ = fs::remove_dir_all(&first);
         let _ = fs::remove_dir_all(&second);

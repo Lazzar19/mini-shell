@@ -16,6 +16,7 @@ use rustyline::{
 
 mod completion;
 mod completion_spec;
+mod declare;
 mod history;
 mod jobs;
 mod parser;
@@ -24,6 +25,7 @@ mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
+use declare::{DeclareLine, Variables};
 use history::{HistoryLine, SessionHistory};
 use jobs::{JobTable, split_and, split_background};
 use parser::parse_command;
@@ -45,7 +47,7 @@ fn history_entries(history: &dyn History) -> Vec<String> {
 fn is_builtin(cmd: &str) -> bool {
     matches!(
         cmd,
-        "echo" | "exit" | "type" | "pwd" | "cd" | "complete" | "jobs" | "history"
+        "echo" | "exit" | "type" | "pwd" | "cd" | "complete" | "jobs" | "history" | "declare"
     )
 }
 
@@ -190,6 +192,7 @@ fn main() {
         .completion_type(CompletionType::List)
         .build();
     let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
+    let variables = Arc::new(Mutex::new(Variables::new()));
     let helper = ShellHelper::with_specs(Arc::clone(&specs));
     let mut job_table = JobTable::new();
     let mut editor = Editor::with_config(config).expect("Failed to create editor");
@@ -263,14 +266,21 @@ fn main() {
         let recorded = history.entries.len();
 
         if background {
-            start_background(&tokens, &segments, &mut job_table, &specs, &mut history);
+            start_background(
+                &tokens,
+                &segments,
+                &mut job_table,
+                &specs,
+                &variables,
+                &mut history,
+            );
             flushed = history.flushed;
             continue;
         }
 
         let mut should_exit = false;
         for segment in &segments {
-            match run_and_segment(segment, &mut job_table, &specs, &mut history) {
+            match run_and_segment(segment, &mut job_table, &specs, &variables, &mut history) {
                 Step::Next(true) => {}
                 Step::Next(false) => break,
                 Step::Exit => {
@@ -326,6 +336,7 @@ fn run_and_segment(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    variables: &Arc<Mutex<Variables>>,
     history: &mut SessionHistory,
 ) -> Step {
     let stages = match split_pipeline(tokens) {
@@ -344,9 +355,15 @@ fn run_and_segment(
                 return Step::Next(false);
             }
         };
-        run_segment(&tokens, &redirections, job_table, specs, history)
+        run_segment(&tokens, &redirections, job_table, specs, variables, history)
     } else {
-        Step::Next(execute_pipeline(&stages, job_table, specs, history))
+        Step::Next(execute_pipeline(
+            &stages,
+            job_table,
+            specs,
+            variables,
+            history,
+        ))
     }
 }
 
@@ -354,6 +371,7 @@ fn execute_pipeline(
     stages: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    variables: &Arc<Mutex<Variables>>,
     history: &mut SessionHistory,
 ) -> bool {
     let mut incoming = Incoming::Inherit;
@@ -380,7 +398,8 @@ fn execute_pipeline(
         if is_builtin(command) {
             if last {
                 drain_incoming(incoming);
-                let ok = match run_segment(&tokens, &redirections, job_table, specs, history) {
+                let ok = match run_segment(&tokens, &redirections, job_table, specs, variables, history)
+                {
                     Step::Next(ok) => ok,
                     Step::Exit => false,
                 };
@@ -388,7 +407,7 @@ fn execute_pipeline(
                 return ok;
             }
 
-            let bytes = match builtin_stdout_bytes(&tokens, job_table, specs, history) {
+            let bytes = match builtin_stdout_bytes(&tokens, job_table, specs, variables, history) {
                 Ok(bytes) => bytes,
                 Err(_) => {
                     wait_children(&mut children);
@@ -516,6 +535,7 @@ fn builtin_stdout_bytes(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    variables: &Arc<Mutex<Variables>>,
     history: &mut SessionHistory,
 ) -> Result<Vec<u8>, ()> {
     let command = tokens[0].as_str();
@@ -551,6 +571,7 @@ fn builtin_stdout_bytes(
                 Err(())
             }
         },
+        "declare" => collect_declare(&tokens[1..], variables),
         "complete" => {
             let mut output = Vec::new();
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
@@ -568,11 +589,33 @@ fn builtin_stdout_bytes(
     }
 }
 
+fn collect_declare(
+    args: &[String],
+    variables: &Arc<Mutex<Variables>>,
+) -> Result<Vec<u8>, ()> {
+    let mut output = Vec::new();
+    let (lines, ok) = declare::run(args, &mut variables.lock().unwrap());
+    for line in lines {
+        match line {
+            DeclareLine::Stdout(text) => output.extend(text.into_bytes()),
+            DeclareLine::Stderr(text) => {
+                let _ = std::io::stderr().write_all(text.as_bytes());
+            }
+        }
+    }
+    if ok {
+        Ok(output)
+    } else {
+        Err(())
+    }
+}
+
 fn run_segment(
     tokens: &[String],
     redirections: &Redirections,
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    variables: &Arc<Mutex<Variables>>,
     history: &mut SessionHistory,
 ) -> Step {
     let Some(cmd) = tokens.first().map(String::as_str) else {
@@ -632,6 +675,20 @@ fn run_segment(
                 Step::Next(false)
             }
         },
+        "declare" => {
+            let (lines, ok) = declare::run(&tokens[1..], &mut variables.lock().unwrap());
+            for line in lines {
+                let result = match &line {
+                    DeclareLine::Stdout(text) => redirections.write_stdout(text),
+                    DeclareLine::Stderr(text) => redirections.write_stderr(text),
+                };
+                if let Err(error) = result {
+                    eprintln!("declare: {error}");
+                    return Step::Next(false);
+                }
+            }
+            Step::Next(ok)
+        },
         "complete" => {
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
                 let result = match &line {
@@ -658,6 +715,7 @@ fn start_background(
     segments: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
+    variables: &Arc<Mutex<Variables>>,
     history: &mut SessionHistory,
 ) {
     if segments.len() == 1
@@ -682,7 +740,13 @@ fn start_background(
             let mut child_history = history.clone();
             let mut ok = true;
             for segment in segments {
-                match run_and_segment(segment, &mut child_jobs, specs, &mut child_history) {
+                match run_and_segment(
+                    segment,
+                    &mut child_jobs,
+                    specs,
+                    variables,
+                    &mut child_history,
+                ) {
                     Step::Next(true) => {}
                     Step::Next(false) | Step::Exit => {
                         ok = false;
@@ -702,7 +766,9 @@ fn start_background(
 
 #[cfg(test)]
 mod tests {
-    use super::{builtin_stdout_bytes, is_builtin, CompletionSpecs, JobTable, SessionHistory};
+    use super::{
+        builtin_stdout_bytes, is_builtin, CompletionSpecs, JobTable, SessionHistory, Variables,
+    };
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -721,6 +787,11 @@ mod tests {
     }
 
     #[test]
+    fn declare_is_a_shell_builtin() {
+        assert!(is_builtin("declare"));
+    }
+
+    #[test]
     fn echo_in_a_pipeline_writes_a_trailing_newline() {
         let mut job_table = JobTable::new();
         let specs = Arc::new(Mutex::new(CompletionSpecs::new()));
@@ -728,6 +799,7 @@ mod tests {
             &["echo".to_string(), "apple-orange".to_string()],
             &mut job_table,
             &specs,
+            &Arc::new(Mutex::new(Variables::new())),
             &mut SessionHistory::new(Vec::new(), 0),
         )
         .unwrap();
@@ -742,6 +814,7 @@ mod tests {
             &["type".to_string(), "exit".to_string()],
             &mut job_table,
             &specs,
+            &Arc::new(Mutex::new(Variables::new())),
             &mut SessionHistory::new(Vec::new(), 0),
         )
         .unwrap();
