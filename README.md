@@ -1,6 +1,6 @@
 # mini-shell
 
-A small Unix shell written in Rust. It shows an interactive prompt, runs builtins and programs found on `PATH`, and supports quoting, redirection, pipes, `&&` lists, background jobs, an in-memory `history`, and Tab completion, including completer scripts registered with `complete -C`.
+A small Unix shell written in Rust. It shows an interactive prompt, runs builtins and programs found on `PATH`, and supports quoting, redirection, pipes, `&&` lists, background jobs, an in-memory `history` with Up/Down recall, and Tab completion, including completer scripts registered with `complete -C`.
 
 ## Requirements
 
@@ -63,6 +63,8 @@ The PID and the exact spacing of job lines depend on the run. The `Done` line is
 | `history [N]` | Lists numbered commands from this session, or the last `N`. A non-numeric argument prints `history: N: numeric argument required`, and extra arguments print `history: too many arguments` |
 
 History lives only in memory and is lost when the shell exits. Blank lines are not recorded, but lines that fail to parse are.
+
+At an empty prompt, **Up** replaces the line with the previous command, and another Up goes further back. **Down** walks toward the most recent command, then back to an empty line. Enter runs the recalled line. This needs a real terminal; piped stdin cannot send arrow keys.
 
 External commands are looked up on `PATH` (a regular file with any execute bit). Absolute paths such as `/bin/echo` work; relative paths such as `./prog` do not. An unknown command prints `name: command not found`.
 

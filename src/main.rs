@@ -222,6 +222,7 @@ fn main() {
             continue;
         }
 
+        
         if let Err(error) = editor.add_history_entry(command) {
             eprintln!("Error adding history entry: {}", error);
         }
