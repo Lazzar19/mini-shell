@@ -24,7 +24,7 @@ mod redirection;
 
 use completion::ShellHelper;
 use completion_spec::{CompleteLine, CompletionSpecs};
-use history::HistoryLine;
+use history::{HistoryLine, SessionHistory};
 use jobs::{JobTable, split_and, split_background};
 use parser::parse_command;
 use pipeline::split_pipeline;
@@ -194,6 +194,7 @@ fn main() {
     let mut job_table = JobTable::new();
     let mut editor = Editor::with_config(config).expect("Failed to create editor");
     editor.set_helper(Some(helper));
+    let mut flushed = 0;
 
     loop {
         let finished = job_table.reap();
@@ -250,11 +251,12 @@ fn main() {
             }
         };
 
-        let mut history = history_entries(editor.history());
-        let recorded = history.len();
+        let mut history = SessionHistory::new(history_entries(editor.history()), flushed);
+        let recorded = history.entries.len();
 
         if background {
             start_background(&tokens, &segments, &mut job_table, &specs, &mut history);
+            flushed = history.flushed;
             continue;
         }
 
@@ -269,7 +271,8 @@ fn main() {
                 }
             }
         }
-        for line in history.iter().skip(recorded) {
+        flushed = history.flushed;
+        for line in history.entries.iter().skip(recorded) {
             if let Err(error) = editor.add_history_entry(line) {
                 eprintln!("Error adding history entry: {}", error);
             }
@@ -292,11 +295,25 @@ enum Incoming {
     Pipe(ChildStdout),
 }
 
+fn apply_history(args: &[String], history: &mut SessionHistory) -> HistoryLine {
+    match history::run(args, &history.entries, history.flushed) {
+        HistoryLine::Append(lines) => {
+            history.entries.extend(lines);
+            HistoryLine::Append(Vec::new())
+        }
+        HistoryLine::Synced => {
+            history.flushed = history.entries.len();
+            HistoryLine::Synced
+        }
+        other => other,
+    }
+}
+
 fn run_and_segment(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &mut Vec<String>,
+    history: &mut SessionHistory,
 ) -> Step {
     let stages = match split_pipeline(tokens) {
         Ok(stages) => stages,
@@ -324,7 +341,7 @@ fn execute_pipeline(
     stages: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &mut Vec<String>,
+    history: &mut SessionHistory,
 ) -> bool {
     let mut incoming = Incoming::Inherit;
     let mut children: Vec<Child> = Vec::new();
@@ -486,7 +503,7 @@ fn builtin_stdout_bytes(
     tokens: &[String],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &mut Vec<String>,
+    history: &mut SessionHistory,
 ) -> Result<Vec<u8>, ()> {
     let command = tokens[0].as_str();
     match command {
@@ -513,12 +530,9 @@ fn builtin_stdout_bytes(
             Ok(Vec::new())
         }
         "jobs" => Ok(job_table.list().into_bytes()),
-        "history" => match history::run(&tokens[1..], history) {
+        "history" => match apply_history(&tokens[1..], history) {
             HistoryLine::Stdout(listing) => Ok(listing.into_bytes()),
-            HistoryLine::Append(lines) => {
-                history.extend(lines);
-                Ok(Vec::new())
-            }
+            HistoryLine::Append(_) | HistoryLine::Synced => Ok(Vec::new()),
             HistoryLine::Stderr(error) => {
                 let _ = std::io::stderr().write_all(error.as_bytes());
                 Err(())
@@ -546,7 +560,7 @@ fn run_segment(
     redirections: &Redirections,
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &mut Vec<String>,
+    history: &mut SessionHistory,
 ) -> Step {
     let Some(cmd) = tokens.first().map(String::as_str) else {
         return Step::Next(true);
@@ -587,7 +601,7 @@ fn run_segment(
             }
             Step::Next(true)
         }
-        "history" => match history::run(&tokens[1..], history) {
+        "history" => match apply_history(&tokens[1..], history) {
             HistoryLine::Stdout(listing) => {
                 if !listing.is_empty()
                     && let Err(error) = redirections.write_stdout(&listing)
@@ -597,10 +611,7 @@ fn run_segment(
                 }
                 Step::Next(true)
             }
-            HistoryLine::Append(lines) => {
-                history.extend(lines);
-                Step::Next(true)
-            }
+            HistoryLine::Append(_) | HistoryLine::Synced => Step::Next(true),
             HistoryLine::Stderr(error) => {
                 if let Err(write_error) = redirections.write_stderr(&error) {
                     eprintln!("history: {write_error}");
@@ -634,7 +645,7 @@ fn start_background(
     segments: &[Vec<String>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
-    history: &mut Vec<String>,
+    history: &mut SessionHistory,
 ) {
     if segments.len() == 1
         && let Ok(stages) = split_pipeline(&segments[0])
@@ -678,7 +689,7 @@ fn start_background(
 
 #[cfg(test)]
 mod tests {
-    use super::{builtin_stdout_bytes, is_builtin, CompletionSpecs, JobTable};
+    use super::{builtin_stdout_bytes, is_builtin, CompletionSpecs, JobTable, SessionHistory};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -704,7 +715,7 @@ mod tests {
             &["echo".to_string(), "apple-orange".to_string()],
             &mut job_table,
             &specs,
-            &mut Vec::new(),
+            &mut SessionHistory::new(Vec::new(), 0),
         )
         .unwrap();
         assert_eq!(output, b"apple-orange\n");
@@ -718,7 +729,7 @@ mod tests {
             &["type".to_string(), "exit".to_string()],
             &mut job_table,
             &specs,
-            &mut Vec::new(),
+            &mut SessionHistory::new(Vec::new(), 0),
         )
         .unwrap();
         assert_eq!(

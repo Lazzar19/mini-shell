@@ -94,3 +94,28 @@ fn writes_history_including_the_write_command() {
 
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn appends_new_session_commands_to_an_existing_file() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-history-a-e2e-{}",
+        std::process::id()
+    ));
+    fs::write(&path, "echo initial_command_1\necho initial_command_2\n").unwrap();
+
+    let _ = run_shell(&format!(
+        "echo new_command\nhistory -a {}\nexit\n",
+        path.display()
+    ));
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        written,
+        format!(
+            "echo initial_command_1\necho initial_command_2\necho new_command\nhistory -a {}\n",
+            path.display()
+        )
+    );
+
+    let _ = fs::remove_file(path);
+}

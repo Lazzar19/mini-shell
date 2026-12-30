@@ -1,16 +1,37 @@
-use std::{fs, io::ErrorKind};
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
+    path::Path,
+};
 
 #[derive(Debug)]
 pub enum HistoryLine {
     Stdout(String),
     Stderr(String),
     Append(Vec<String>),
+    Synced,
 }
 
-pub fn run(args: &[String], entries: &[String]) -> HistoryLine {
+#[derive(Clone)]
+pub struct SessionHistory {
+    pub entries: Vec<String>,
+    pub flushed: usize,
+}
+
+impl SessionHistory {
+    pub fn new(entries: Vec<String>, flushed: usize) -> Self {
+        Self { entries, flushed }
+    }
+}
+
+fn is_file_flag(flag: &str) -> bool {
+    matches!(flag, "-r" | "-w" | "-a")
+}
+
+pub fn run(args: &[String], entries: &[String], flushed: usize) -> HistoryLine {
     match args {
         [] => HistoryLine::Stdout(format_range(entries, 0)),
-        [flag] if flag == "-r" || flag == "-w" => {
+        [flag] if is_file_flag(flag) => {
             HistoryLine::Stderr(format!("history: {flag}: option requires an argument\n"))
         }
         [flag, path] if flag == "-r" => match read_history_file(path) {
@@ -18,10 +39,17 @@ pub fn run(args: &[String], entries: &[String]) -> HistoryLine {
             Err(error) => HistoryLine::Stderr(error),
         },
         [flag, path] if flag == "-w" => match write_history_file(path, entries) {
-            Ok(()) => HistoryLine::Stdout(String::new()),
+            Ok(()) => HistoryLine::Synced,
             Err(error) => HistoryLine::Stderr(error),
         },
-        [flag, _, ..] if flag == "-r" || flag == "-w" => {
+        [flag, path] if flag == "-a" => {
+            let start = flushed.min(entries.len());
+            match append_history_file(path, &entries[start..]) {
+                Ok(()) => HistoryLine::Synced,
+                Err(error) => HistoryLine::Stderr(error),
+            }
+        }
+        [flag, _, ..] if is_file_flag(flag) => {
             HistoryLine::Stderr("history: too many arguments\n".to_string())
         }
         [count] => match count.parse::<usize>() {
@@ -52,11 +80,44 @@ fn write_history_file(path: &str, entries: &[String]) -> Result<(), String> {
         contents.push('\n');
     }
 
-    fs::write(path, contents).map_err(|error| match error.kind() {
+    fs::write(path, contents).map_err(|error| file_error(path, error))
+}
+
+fn append_history_file(path: &str, entries: &[String]) -> Result<(), String> {
+    if entries.is_empty() {
+        if !Path::new(path).exists() {
+            fs::write(path, "").map_err(|error| file_error(path, error))?;
+        }
+        return Ok(());
+    }
+
+    let needs_leading_newline = match fs::read(path) {
+        Ok(bytes) => !bytes.is_empty() && !bytes.ends_with(b"\n"),
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Err(file_error(path, error)),
+    };
+
+    let mut chunk = String::new();
+    if needs_leading_newline {
+        chunk.push('\n');
+    }
+    chunk.push_str(&entries.join("\n"));
+    chunk.push('\n');
+
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(chunk.as_bytes()))
+        .map_err(|error| file_error(path, error))
+}
+
+fn file_error(path: &str, error: std::io::Error) -> String {
+    match error.kind() {
         ErrorKind::NotFound => format!("history: {path}: No such file or directory\n"),
         ErrorKind::PermissionDenied => format!("history: {path}: Permission denied\n"),
         _ => format!("history: {path}: {error}\n"),
-    })
+    }
 }
 
 fn format_last(entries: &[String], count: usize) -> String {
@@ -82,10 +143,11 @@ mod tests {
     fn stdout(args: &[&str], entries: &[&str]) -> String {
         let args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
         let entries: Vec<String> = entries.iter().map(|value| (*value).to_string()).collect();
-        match run(&args, &entries) {
+        match run(&args, &entries, 0) {
             HistoryLine::Stdout(listing) => listing,
             HistoryLine::Stderr(error) => panic!("unexpected stderr: {error}"),
             HistoryLine::Append(lines) => panic!("unexpected append: {lines:?}"),
+            HistoryLine::Synced => panic!("unexpected sync"),
         }
     }
 
@@ -143,7 +205,7 @@ mod tests {
 
     #[test]
     fn rejects_a_non_numeric_count() {
-        match run(&["two".to_string()], &[]) {
+        match run(&["two".to_string()], &[], 0) {
             HistoryLine::Stderr(error) => {
                 assert_eq!(error, "history: two: numeric argument required\n");
             }
@@ -153,7 +215,7 @@ mod tests {
 
     #[test]
     fn read_requires_a_filename() {
-        match run(&["-r".to_string()], &[]) {
+        match run(&["-r".to_string()], &[], 0) {
             HistoryLine::Stderr(error) => {
                 assert_eq!(error, "history: -r: option requires an argument\n");
             }
@@ -164,7 +226,7 @@ mod tests {
     #[test]
     fn read_appends_non_empty_lines_from_the_file() {
         let path = temp_history_file("append", "echo hello\n\necho world\n");
-        match run(&["-r".to_string(), path.display().to_string()], &[]) {
+        match run(&["-r".to_string(), path.display().to_string()], &[], 0) {
             HistoryLine::Append(lines) => {
                 assert_eq!(lines, vec!["echo hello".to_string(), "echo world".to_string()]);
             }
@@ -175,7 +237,7 @@ mod tests {
 
     #[test]
     fn write_requires_a_filename() {
-        match run(&["-w".to_string()], &[]) {
+        match run(&["-w".to_string()], &[], 0) {
             HistoryLine::Stderr(error) => {
                 assert_eq!(error, "history: -w: option requires an argument\n");
             }
@@ -197,8 +259,8 @@ mod tests {
             format!("history -w {}", path.display()),
         ];
 
-        match run(&["-w".to_string(), path.display().to_string()], &entries) {
-            HistoryLine::Stdout(listing) => assert!(listing.is_empty()),
+        match run(&["-w".to_string(), path.display().to_string()], &entries, 0) {
+            HistoryLine::Synced => {}
             other => panic!("unexpected result: {other:?}"),
         }
 
@@ -215,10 +277,70 @@ mod tests {
     }
 
     #[test]
+    fn append_requires_a_filename() {
+        match run(&["-a".to_string()], &[], 0) {
+            HistoryLine::Stderr(error) => {
+                assert_eq!(error, "history: -a: option requires an argument\n");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn append_adds_unflushed_commands_and_keeps_a_trailing_newline() {
+        let path = temp_history_file(
+            "append-new",
+            "echo initial_command_1\necho initial_command_2\n",
+        );
+        let write_command = format!("history -a {}", path.display());
+        let entries = [
+            "echo new_command".to_string(),
+            write_command.clone(),
+        ];
+
+        match run(&["-a".to_string(), path.display().to_string()], &entries, 0) {
+            HistoryLine::Synced => {}
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            written,
+            format!("echo initial_command_1\necho initial_command_2\necho new_command\n{write_command}\n")
+        );
+        assert!(written.ends_with('\n'));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn append_skips_commands_already_flushed() {
+        let path = temp_history_file("append-skip", "echo old\n");
+        let first = format!("history -a {}", path.display());
+        let entries = vec![
+            "echo old".to_string(),
+            first.clone(),
+            "echo newer".to_string(),
+            first.clone(),
+        ];
+
+        match run(&["-a".to_string(), path.display().to_string()], &entries, 2) {
+            HistoryLine::Synced => {}
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("echo old\necho newer\n{first}\n")
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn read_reports_a_missing_file() {
         match run(
             &["-r".to_string(), "/no/such/history/file".to_string()],
             &[],
+            0,
         ) {
             HistoryLine::Stderr(error) => {
                 assert_eq!(
