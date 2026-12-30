@@ -10,14 +10,18 @@ pub enum HistoryLine {
 pub fn run(args: &[String], entries: &[String]) -> HistoryLine {
     match args {
         [] => HistoryLine::Stdout(format_range(entries, 0)),
-        [flag] if flag == "-r" => {
-            HistoryLine::Stderr("history: -r: option requires an argument\n".to_string())
+        [flag] if flag == "-r" || flag == "-w" => {
+            HistoryLine::Stderr(format!("history: {flag}: option requires an argument\n"))
         }
         [flag, path] if flag == "-r" => match read_history_file(path) {
             Ok(lines) => HistoryLine::Append(lines),
             Err(error) => HistoryLine::Stderr(error),
         },
-        [flag, _, ..] if flag == "-r" => {
+        [flag, path] if flag == "-w" => match write_history_file(path, entries) {
+            Ok(()) => HistoryLine::Stdout(String::new()),
+            Err(error) => HistoryLine::Stderr(error),
+        },
+        [flag, _, ..] if flag == "-r" || flag == "-w" => {
             HistoryLine::Stderr("history: too many arguments\n".to_string())
         }
         [count] => match count.parse::<usize>() {
@@ -40,6 +44,19 @@ fn read_history_file(path: &str) -> Result<Vec<String>, String> {
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+fn write_history_file(path: &str, entries: &[String]) -> Result<(), String> {
+    let mut contents = entries.join("\n");
+    if !entries.is_empty() {
+        contents.push('\n');
+    }
+
+    fs::write(path, contents).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => format!("history: {path}: No such file or directory\n"),
+        ErrorKind::PermissionDenied => format!("history: {path}: Permission denied\n"),
+        _ => format!("history: {path}: {error}\n"),
+    })
 }
 
 fn format_last(entries: &[String], count: usize) -> String {
@@ -153,6 +170,47 @@ mod tests {
             }
             other => panic!("unexpected result: {other:?}"),
         }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn write_requires_a_filename() {
+        match run(&["-w".to_string()], &[]) {
+            HistoryLine::Stderr(error) => {
+                assert_eq!(error, "history: -w: option requires an argument\n");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn write_creates_a_file_with_a_trailing_newline() {
+        let path = std::env::temp_dir().join(format!(
+            "mini-shell-history-w-{}-{}",
+            "create",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let entries = [
+            "echo hello".to_string(),
+            "echo world".to_string(),
+            format!("history -w {}", path.display()),
+        ];
+
+        match run(&["-w".to_string(), path.display().to_string()], &entries) {
+            HistoryLine::Stdout(listing) => assert!(listing.is_empty()),
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            written,
+            format!(
+                "echo hello\necho world\nhistory -w {}\n",
+                path.display()
+            )
+        );
+        assert!(written.ends_with('\n'));
         let _ = fs::remove_file(path);
     }
 

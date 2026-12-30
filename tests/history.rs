@@ -69,3 +69,28 @@ fn reads_commands_from_a_history_file() {
 
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn writes_history_including_the_write_command() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-history-w-e2e-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&path);
+
+    let _ = run_shell(&format!(
+        "echo hello\necho world\nhistory -w {}\nexit\n",
+        path.display()
+    ));
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        written,
+        format!(
+            "echo hello\necho world\nhistory -w {}\n",
+            path.display()
+        )
+    );
+
+    let _ = fs::remove_file(path);
+}
