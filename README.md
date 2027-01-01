@@ -1,6 +1,6 @@
 # mini-shell
 
-A small Unix shell written in Rust. It shows an interactive prompt, runs builtins and programs found on `PATH`, and supports quoting, redirection, pipes, `&&` lists, background jobs, an in-memory `history` with Up/Down recall, and Tab completion, including completer scripts registered with `complete -C`.
+A small Unix shell written in Rust. It shows an interactive prompt, runs builtins and programs found on `PATH`, and supports quoting, redirection, pipes, `&&` lists, background jobs, `history` with Up/Down recall and optional `HISTFILE`, and Tab completion, including completer scripts registered with `complete -C`.
 
 ## Requirements
 
@@ -61,8 +61,13 @@ The PID and the exact spacing of job lines depend on the run. The `Done` line is
 | `complete` | `-C script cmd...` registers a completer, `-p cmd...` prints specs, `-r cmd...` removes them. `--C`, `--p`, and `--r` are accepted too |
 | `jobs` | Lists background jobs with `+`/`-` markers. Finished jobs print `Done` once and are removed |
 | `history [N]` | Lists numbered commands from this session, or the last `N`. A non-numeric argument prints `history: N: numeric argument required`, and extra arguments print `history: too many arguments` |
+| `history -r file` | Appends non-empty lines from `file` after the current `history -r` entry. Missing file or `-r` without a path is an error |
+| `history -w file` | Overwrites `file` with the current history, one command per line and a trailing newline. Creates the file if it is missing. The `history -w` command itself is included |
+| `history -a file` | Appends history lines not yet written in this session, including the `history -a` command, and keeps a trailing newline. Creates the file if it is missing |
+| `declare name=value` | Creates or updates a shell variable |
+| `declare -p name` | Prints `declare -- name="value"`. Unknown names print `declare: name: not found` |
 
-History lives only in memory and is lost when the shell exits. Blank lines are not recorded, but lines that fail to parse are.
+If `HISTFILE` is set, the shell loads that file at startup. On `exit` or `Ctrl+D` it appends only session lines that are not already in the file, including `exit`, and keeps a trailing newline. `history -r` loads extra lines; `history -w` writes the whole list; `history -a` appends only new lines. Blank lines are not recorded, but lines that fail to parse are. Loaded `HISTFILE` lines count as already written, so a later append does not duplicate them.
 
 At an empty prompt, **Up** replaces the line with the previous command, and another Up goes further back. **Down** walks toward the most recent command, then back to an empty line. Enter runs the recalled line. This needs a real terminal; piped stdin cannot send arrow keys.
 
@@ -71,6 +76,7 @@ External commands are looked up on `PATH` (a regular file with any execute bit).
 ## Syntax
 
 - **Quoting:** single quotes are literal. Inside double quotes, a backslash escapes only `$`, `` ` ``, `"`, and `\`. Outside quotes, a backslash escapes the next character. An unterminated quote is a parse error.
+- **Parameters:** `$NAME` and `${NAME}` are replaced with the `declare`d value before a builtin or external command runs. Braces let the name sit next to other text (`${Var1}end`). A missing name becomes empty. Names follow the same rules as `declare`. There is no `$?`.
 - **Redirection:** `>`, `1>`, `2>` overwrite; `>>`, `1>>`, `2>>` append. Two redirects of the same stream are a syntax error. There is no `<`, `2>&1`, or `&>`.
 - **Pipes:** `a | b | c` connects stdout to stdin across any number of stages, and builtins can appear in a pipeline. A leading, trailing, or doubled `|` is a syntax error. A stdout redirect on a non-final stage is ignored.
 - **`&&`:** the next command runs only if the previous one succeeded. `||` and `;` are not supported.
@@ -99,9 +105,10 @@ If the command has a completer registered with `complete -C`, Tab on its argumen
 | `src/pipeline.rs` | Splits tokens into pipeline stages |
 | `src/jobs.rs` | Job table, `Done` reporting, `&` and `&&` splitting |
 | `src/history.rs` | `history` builtin formatting and argument checks |
+| `src/declare.rs` | `declare` assignments and `declare -p` |
 | `src/completion_spec.rs` | `complete -C` / `-p` / `-r` |
 | `src/completion/` | Tab completion for commands, files, and completer scripts |
-| `tests/` | End-to-end tests for `history` and pipelines |
+| `tests/` | End-to-end tests for `history`, `declare`, and pipelines |
 
 ## Testing
 
@@ -109,7 +116,7 @@ If the command has a completer registered with `complete -C`, Tab on its argumen
 
 ## Limitations
 
-Not implemented: parameter expansion (`$VAR`), globbing, tilde expansion outside a bare `cd ~`, `<`, `2>&1`, `||`, `;`, subshells, command substitution, `fg`/`bg`/`wait`, `Ctrl+Z`, process groups, a persistent history file, and running commands by relative path such as `./prog`.
+Not implemented: `$?`, globbing, tilde expansion outside a bare `cd ~`, `<`, `2>&1`, `||`, `;`, subshells, command substitution, `fg`/`bg`/`wait`, `Ctrl+Z`, process groups, and running commands by relative path such as `./prog`.
 
 ## License
 
