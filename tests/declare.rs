@@ -47,3 +47,14 @@ fn declare_rejects_a_name_starting_with_a_digit() {
         "expected invalid identifier error, got {stderr:?}"
     );
 }
+
+#[test]
+fn expands_dollar_variables_before_echo() {
+    let (stdout, _) = run_shell(
+        "declare Variable_1=value\ndeclare Variable_2=value2\necho $Variable_1 $Variable_2\nexit\n",
+    );
+    assert!(
+        stdout.contains("value value2"),
+        "expected expanded variables, got {stdout:?}"
+    );
+}

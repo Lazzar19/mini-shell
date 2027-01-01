@@ -246,6 +246,8 @@ fn main() {
             }
         };
 
+        let tokens = declare::expand_parameters(tokens, &variables.lock().unwrap());
+
         let (tokens, background) = match split_background(&tokens) {
             Ok(result) => result,
             Err(error) => {

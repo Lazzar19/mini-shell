@@ -20,7 +20,7 @@ impl Variables {
         self.values.insert(name.into(), value.into());
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub fn get(&self, name: &str) -> Option<&str> {
         self.values.get(name).map(String::as_str)
     }
 
@@ -34,6 +34,47 @@ impl Variables {
             .map(|(name, value)| format_binding(name, value))
             .collect()
     }
+}
+
+pub fn expand_parameters(tokens: Vec<String>, variables: &Variables) -> Vec<String> {
+    tokens
+        .into_iter()
+        .map(|token| expand_string(&token, variables))
+        .collect()
+}
+
+fn expand_string(text: &str, variables: &Variables) -> String {
+    let mut output = String::new();
+    let mut characters = text.chars().peekable();
+
+    while let Some(character) = characters.next() {
+        if character != '$' {
+            output.push(character);
+            continue;
+        }
+
+        let mut name = String::new();
+        while let Some(&next) = characters.peek() {
+            let valid = if name.is_empty() {
+                next.is_ascii_alphabetic() || next == '_'
+            } else {
+                next.is_ascii_alphanumeric() || next == '_'
+            };
+            if !valid {
+                break;
+            }
+            name.push(next);
+            characters.next();
+        }
+
+        if name.is_empty() {
+            output.push('$');
+        } else if let Some(value) = variables.get(&name) {
+            output.push_str(value);
+        }
+    }
+
+    output
 }
 
 pub fn run(args: &[String], variables: &mut Variables) -> (Vec<DeclareLine>, bool) {
@@ -118,7 +159,7 @@ fn escape_value(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{run, DeclareLine, Variables};
+    use super::{expand_parameters, expand_string, run, DeclareLine, Variables};
 
     fn stdout(args: &[&str], variables: &mut Variables) -> String {
         let args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
@@ -131,6 +172,31 @@ mod tests {
                 DeclareLine::Stderr(error) => panic!("unexpected stderr: {error}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn expands_dollar_names_before_the_command_runs() {
+        let mut variables = Variables::new();
+        variables.set("Variable_1", "value");
+        variables.set("Variable_2", "value2");
+        assert_eq!(
+            expand_parameters(
+                vec![
+                    "echo".to_string(),
+                    "$Variable_1".to_string(),
+                    "$Variable_2".to_string(),
+                ],
+                &variables
+            ),
+            vec!["echo", "value", "value2"]
+        );
+    }
+
+    #[test]
+    fn unset_names_expand_to_empty() {
+        let variables = Variables::new();
+        assert_eq!(expand_string("$missing", &variables), "");
+        assert_eq!(expand_string("$", &variables), "$");
     }
 
     #[test]
