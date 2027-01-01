@@ -144,6 +144,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_name_that_does_not_start_with_a_letter_or_underscore() {
+        let mut variables = Variables::new();
+        let args = vec!["67=x".to_string()];
+        let (lines, ok) = run(&args, &mut variables);
+        assert!(!ok);
+        assert_eq!(
+            lines,
+            vec![DeclareLine::Stderr(
+                "declare: `67=x': not a valid identifier\n".to_string()
+            )]
+        );
+        assert!(variables.get("67").is_none());
+    }
+
+    #[test]
     fn reports_a_missing_variable() {
         let mut variables = Variables::new();
         let args = vec!["-p".to_string(), "variable".to_string()];
