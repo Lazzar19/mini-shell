@@ -58,3 +58,33 @@ fn expands_dollar_variables_before_echo() {
         "expected expanded variables, got {stdout:?}"
     );
 }
+
+#[test]
+fn expands_braced_variables_joined_with_text() {
+    let (stdout, _) = run_shell(
+        "declare Var1=foo\ndeclare Var2=bar\necho ${Var1}end\necho ${Var1}and${Var2}\nexit\n",
+    );
+    assert!(
+        stdout.contains("fooend"),
+        "expected braced Var1 plus end to expand, got {stdout:?}"
+    );
+    assert!(
+        stdout.contains("fooandbar"),
+        "expected two braced variables joined by and, got {stdout:?}"
+    );
+}
+
+#[test]
+fn missing_braced_variables_expand_to_empty() {
+    let (stdout, _) = run_shell(
+        "declare greeting=hello\necho ${greeting}world\necho ${missing}world\nexit\n",
+    );
+    assert!(
+        stdout.contains("helloworld"),
+        "expected braced greeting plus world, got {stdout:?}"
+    );
+    assert!(
+        stdout.matches("world").count() >= 2,
+        "expected a second line that is just world from a missing name, got {stdout:?}"
+    );
+}

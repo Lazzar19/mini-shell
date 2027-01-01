@@ -53,6 +53,34 @@ fn expand_string(text: &str, variables: &Variables) -> String {
             continue;
         }
 
+        if characters.peek() == Some(&'{') {
+            characters.next();
+            let mut name = String::new();
+            let mut closed = false;
+            while let Some(next) = characters.next() {
+                if next == '}' {
+                    closed = true;
+                    break;
+                }
+                name.push(next);
+            }
+            if !closed {
+                output.push_str("${");
+                output.push_str(&name);
+                continue;
+            }
+            if is_valid_name(&name) {
+                if let Some(value) = variables.get(&name) {
+                    output.push_str(value);
+                }
+            } else {
+                output.push_str("${");
+                output.push_str(&name);
+                output.push('}');
+            }
+            continue;
+        }
+
         let mut name = String::new();
         while let Some(&next) = characters.peek() {
             let valid = if name.is_empty() {
@@ -197,6 +225,23 @@ mod tests {
         let variables = Variables::new();
         assert_eq!(expand_string("$missing", &variables), "");
         assert_eq!(expand_string("$", &variables), "$");
+    }
+
+    #[test]
+    fn braced_names_can_sit_next_to_other_text() {
+        let mut variables = Variables::new();
+        variables.set("Var1", "foo");
+        variables.set("Var2", "bar");
+        assert_eq!(expand_string("${Var1}end", &variables), "fooend");
+        assert_eq!(expand_string("${Var1}and${Var2}", &variables), "fooandbar");
+    }
+
+    #[test]
+    fn missing_braced_names_expand_to_empty() {
+        let mut variables = Variables::new();
+        variables.set("greeting", "hello");
+        assert_eq!(expand_string("${greeting}world", &variables), "helloworld");
+        assert_eq!(expand_string("${missing}world", &variables), "world");
     }
 
     #[test]
