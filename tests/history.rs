@@ -210,3 +210,74 @@ fn histfile_appends_new_session_commands_to_an_existing_file() {
 
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn histfile_appends_new_commands_after_the_in_memory_cap() {
+    let path = std::env::temp_dir().join(format!(
+        "mini-shell-histfile-cap-{}",
+        std::process::id()
+    ));
+    let loaded: String = (1..=100)
+        .map(|n| format!("echo loaded_{n}\n"))
+        .collect();
+    fs::write(&path, &loaded).unwrap();
+
+    let _ = run_shell_with_env(
+        "echo extra_one\necho extra_two\nexit\n",
+        &[("HISTFILE", path.to_str().unwrap())],
+    );
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("echo extra_one\n"),
+        "expected extra_one in HISTFILE, got {written:?}"
+    );
+    assert!(
+        written.contains("echo extra_two\n"),
+        "expected extra_two in HISTFILE, got {written:?}"
+    );
+    assert!(
+        written.contains("exit\n"),
+        "expected exit in HISTFILE, got {written:?}"
+    );
+
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn writing_history_to_another_file_does_not_skip_histfile() {
+    let histfile = std::env::temp_dir().join(format!(
+        "mini-shell-histfile-other-{}",
+        std::process::id()
+    ));
+    let other = std::env::temp_dir().join(format!(
+        "mini-shell-history-other-{}",
+        std::process::id()
+    ));
+    fs::write(&histfile, "echo old\n").unwrap();
+    let _ = fs::remove_file(&other);
+
+    let _ = run_shell_with_env(
+        &format!("echo extra\nhistory -w {}\nexit\n", other.display()),
+        &[("HISTFILE", histfile.to_str().unwrap())],
+    );
+
+    let histfile_written = fs::read_to_string(&histfile).unwrap();
+    assert!(
+        histfile_written.contains("echo extra\n"),
+        "expected session lines in HISTFILE, got {histfile_written:?}"
+    );
+    assert!(
+        histfile_written.contains("exit\n"),
+        "expected exit in HISTFILE, got {histfile_written:?}"
+    );
+
+    let other_written = fs::read_to_string(&other).unwrap();
+    assert!(
+        other_written.contains("echo extra\n"),
+        "expected session lines in the other file, got {other_written:?}"
+    );
+
+    let _ = fs::remove_file(histfile);
+    let _ = fs::remove_file(other);
+}

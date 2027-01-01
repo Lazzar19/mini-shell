@@ -10,7 +10,7 @@ pub enum HistoryLine {
     Stdout(String),
     Stderr(String),
     Append(Vec<String>),
-    Synced,
+    Synced { mark_flushed: bool },
 }
 
 #[derive(Clone)]
@@ -44,6 +44,18 @@ pub fn save_to_histfile(entries: &[String], flushed: usize) {
     let _ = append_history_file(&path, &entries[start..]);
 }
 
+pub fn adjust_flushed(flushed: usize, before: usize, added: bool, after: usize) -> usize {
+    if !added {
+        return flushed;
+    }
+    let dropped = before.saturating_add(1).saturating_sub(after);
+    flushed.saturating_sub(dropped)
+}
+
+fn is_histfile(path: &str) -> bool {
+    histfile_path().is_some_and(|histfile| Path::new(&histfile) == Path::new(path))
+}
+
 fn is_file_flag(flag: &str) -> bool {
     matches!(flag, "-r" | "-w" | "-a")
 }
@@ -59,13 +71,17 @@ pub fn run(args: &[String], entries: &[String], flushed: usize) -> HistoryLine {
             Err(error) => HistoryLine::Stderr(error),
         },
         [flag, path] if flag == "-w" => match write_history_file(path, entries) {
-            Ok(()) => HistoryLine::Synced,
+            Ok(()) => HistoryLine::Synced {
+                mark_flushed: is_histfile(path),
+            },
             Err(error) => HistoryLine::Stderr(error),
         },
         [flag, path] if flag == "-a" => {
             let start = flushed.min(entries.len());
             match append_history_file(path, &entries[start..]) {
-                Ok(()) => HistoryLine::Synced,
+                Ok(()) => HistoryLine::Synced {
+                    mark_flushed: is_histfile(path),
+                },
                 Err(error) => HistoryLine::Stderr(error),
             }
         }
@@ -157,7 +173,7 @@ fn format_range(entries: &[String], start: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{run, HistoryLine};
+    use super::{adjust_flushed, run, HistoryLine};
     use std::fs;
 
     fn stdout(args: &[&str], entries: &[&str]) -> String {
@@ -167,7 +183,7 @@ mod tests {
             HistoryLine::Stdout(listing) => listing,
             HistoryLine::Stderr(error) => panic!("unexpected stderr: {error}"),
             HistoryLine::Append(lines) => panic!("unexpected append: {lines:?}"),
-            HistoryLine::Synced => panic!("unexpected sync"),
+            HistoryLine::Synced { .. } => panic!("unexpected sync"),
         }
     }
 
@@ -280,7 +296,7 @@ mod tests {
         ];
 
         match run(&["-w".to_string(), path.display().to_string()], &entries, 0) {
-            HistoryLine::Synced => {}
+            HistoryLine::Synced { mark_flushed } => assert!(!mark_flushed),
             other => panic!("unexpected result: {other:?}"),
         }
 
@@ -319,7 +335,7 @@ mod tests {
         ];
 
         match run(&["-a".to_string(), path.display().to_string()], &entries, 0) {
-            HistoryLine::Synced => {}
+            HistoryLine::Synced { mark_flushed } => assert!(!mark_flushed),
             other => panic!("unexpected result: {other:?}"),
         }
 
@@ -344,7 +360,7 @@ mod tests {
         ];
 
         match run(&["-a".to_string(), path.display().to_string()], &entries, 2) {
-            HistoryLine::Synced => {}
+            HistoryLine::Synced { mark_flushed } => assert!(!mark_flushed),
             other => panic!("unexpected result: {other:?}"),
         }
 
@@ -370,5 +386,13 @@ mod tests {
             }
             other => panic!("unexpected result: {other:?}"),
         }
+    }
+
+    #[test]
+    fn flushed_index_follows_eviction_from_the_front() {
+        assert_eq!(adjust_flushed(100, 100, true, 100), 99);
+        assert_eq!(adjust_flushed(90, 100, true, 100), 89);
+        assert_eq!(adjust_flushed(5, 5, true, 6), 5);
+        assert_eq!(adjust_flushed(10, 10, false, 10), 10);
     }
 }
