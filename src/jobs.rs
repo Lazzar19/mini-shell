@@ -118,31 +118,31 @@ impl Job {
     }
 }
 
-pub fn split_background(tokens: &[String]) -> Result<(Vec<String>, bool), String> {
-    if tokens.last().is_some_and(|token| token == "&") {
+pub fn split_background(tokens: &[crate::parser::Token]) -> Result<(Vec<crate::parser::Token>, bool), String> {
+    if tokens.last().is_some_and(|token| token.is_operator("&")) {
         let command = tokens[..tokens.len() - 1].to_vec();
         if command.is_empty() {
             return Err("syntax error: unexpected end of file after '&'".to_string());
         }
-        if command.iter().any(|token| token == "&") {
+        if command.iter().any(|token| token.is_operator("&")) {
             return Err("syntax error: '&' is only allowed at the end of a command".to_string());
         }
         return Ok((command, true));
     }
 
-    if tokens.iter().any(|token| token == "&") {
+    if tokens.iter().any(|token| token.is_operator("&")) {
         return Err("syntax error: '&' is only allowed at the end of a command".to_string());
     }
 
     Ok((tokens.to_vec(), false))
 }
 
-pub fn split_and(tokens: &[String]) -> Result<Vec<Vec<String>>, String> {
+pub fn split_and(tokens: &[crate::parser::Token]) -> Result<Vec<Vec<crate::parser::Token>>, String> {
     let mut segments = Vec::new();
     let mut current = Vec::new();
 
     for token in tokens {
-        if token == "&&" {
+        if token.is_operator("&&") {
             if current.is_empty() {
                 return Err("syntax error: unexpected '&&'".to_string());
             }
@@ -163,15 +163,16 @@ pub fn split_and(tokens: &[String]) -> Result<Vec<Vec<String>>, String> {
 #[cfg(test)]
 mod tests {
     use super::{split_and, split_background};
+    use crate::parser::Token;
 
-    fn tokens(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_string()).collect()
+    fn tokens(values: &[&str]) -> Vec<Token> {
+        values.iter().copied().map(Token::from_lexeme).collect()
     }
 
     #[test]
     fn detects_a_trailing_ampersand() {
         let (command, background) = split_background(&tokens(&["sleep", "15", "&"])).unwrap();
-        assert_eq!(command, ["sleep", "15"]);
+        assert_eq!(command, tokens(&["sleep", "15"]));
         assert!(background);
     }
 
@@ -260,7 +261,7 @@ mod tests {
     #[test]
     fn leaves_a_foreground_command_unchanged() {
         let (command, background) = split_background(&tokens(&["echo", "Test"])).unwrap();
-        assert_eq!(command, ["echo", "Test"]);
+        assert_eq!(command, tokens(&["echo", "Test"]));
         assert!(!background);
     }
 
