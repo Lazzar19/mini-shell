@@ -55,11 +55,11 @@ fn executable_names(directory: &Path, prefix: &str) -> Vec<String> {
             continue;
         }
 
-        let Ok(metadata) = entry.metadata() else {
+        // Follow symlinks, same as command lookup: a regular file with any execute bit set.
+        let Ok(metadata) = fs::metadata(entry.path()) else {
             continue;
         };
 
-        // Same rule as command lookup: a regular file with any execute bit set.
         if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
             names.push(name);
         }
@@ -90,6 +90,20 @@ mod tests {
         assert_eq!(
             executable_names(&directory, "my"),
             vec!["mycmd".to_string(), "myother".to_string()]
+        );
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn lists_symlinks_to_executables() {
+        let directory = temp_case_dir("symlink-exec");
+        write_executable(&directory, "realcmd");
+        std::os::unix::fs::symlink(directory.join("realcmd"), directory.join("linkcmd")).unwrap();
+
+        assert_eq!(
+            executable_names(&directory, "link"),
+            vec!["linkcmd".to_string()]
         );
 
         let _ = fs::remove_dir_all(&directory);
