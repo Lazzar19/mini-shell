@@ -1,9 +1,11 @@
-pub fn split_pipeline(tokens: &[String]) -> Result<Vec<Vec<String>>, String> {
+use crate::parser::Token;
+
+pub fn split_pipeline(tokens: &[Token]) -> Result<Vec<Vec<Token>>, String> {
     let mut stages = Vec::new();
     let mut current = Vec::new();
 
     for token in tokens {
-        if token == "|" {
+        if token.is_operator("|") {
             if current.is_empty() {
                 return Err("syntax error: unexpected '|'".to_string());
             }
@@ -24,9 +26,10 @@ pub fn split_pipeline(tokens: &[String]) -> Result<Vec<Vec<String>>, String> {
 #[cfg(test)]
 mod tests {
     use super::split_pipeline;
+    use crate::parser::Token;
 
-    fn tokens(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_string()).collect()
+    fn tokens(values: &[&str]) -> Vec<Token> {
+        values.iter().copied().map(Token::from_lexeme).collect()
     }
 
     #[test]
@@ -79,5 +82,20 @@ mod tests {
     #[test]
     fn rejects_a_leading_pipe() {
         assert!(split_pipeline(&tokens(&["|", "wc"])).is_err());
+    }
+
+    #[test]
+    fn quoted_pipe_words_are_not_stages() {
+        assert_eq!(
+            split_pipeline(&tokens(&["echo", "hello", "|", "wc"])).unwrap().len(),
+            2
+        );
+        let quoted_pipe = vec![
+            Token::expandable("echo"),
+            Token::expandable("hello"),
+            Token::expandable("|"),
+            Token::expandable("wc"),
+        ];
+        assert_eq!(split_pipeline(&quoted_pipe).unwrap().len(), 1);
     }
 }

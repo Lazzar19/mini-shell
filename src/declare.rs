@@ -36,10 +36,28 @@ impl Variables {
     }
 }
 
-pub fn expand_parameters(tokens: Vec<String>, variables: &Variables) -> Vec<String> {
+pub fn expand_parameters(
+    tokens: Vec<crate::parser::Token>,
+    variables: &Variables,
+) -> Vec<crate::parser::Token> {
     tokens
         .into_iter()
-        .map(|token| expand_string(&token, variables))
+        .map(|token| match token {
+            crate::parser::Token::Operator(op) => crate::parser::Token::Operator(op),
+            crate::parser::Token::Word(parts) => {
+                let text: String = parts
+                    .into_iter()
+                    .map(|part| {
+                        if part.expand {
+                            expand_string(&part.text, variables)
+                        } else {
+                            part.text
+                        }
+                    })
+                    .collect();
+                crate::parser::Token::expandable(text)
+            }
+        })
         .collect()
 }
 
@@ -210,12 +228,15 @@ mod tests {
         assert_eq!(
             expand_parameters(
                 vec![
-                    "echo".to_string(),
-                    "$Variable_1".to_string(),
-                    "$Variable_2".to_string(),
+                    crate::parser::Token::expandable("echo"),
+                    crate::parser::Token::expandable("$Variable_1"),
+                    crate::parser::Token::expandable("$Variable_2"),
                 ],
                 &variables
-            ),
+            )
+            .iter()
+            .map(crate::parser::Token::display_text)
+            .collect::<Vec<_>>(),
             vec!["echo", "value", "value2"]
         );
     }
@@ -242,6 +263,23 @@ mod tests {
         variables.set("greeting", "hello");
         assert_eq!(expand_string("${greeting}world", &variables), "helloworld");
         assert_eq!(expand_string("${missing}world", &variables), "world");
+    }
+
+    #[test]
+    fn single_quoted_names_are_not_expanded() {
+        let mut variables = Variables::new();
+        variables.set("NAME", "value");
+        let expanded = expand_parameters(
+            vec![
+                crate::parser::Token::expandable("echo"),
+                crate::parser::Token::Word(vec![crate::parser::WordPart {
+                    text: "$NAME".to_string(),
+                    expand: false,
+                }]),
+            ],
+            &variables,
+        );
+        assert_eq!(expanded[1].display_text(), "$NAME");
     }
 
     #[test]
