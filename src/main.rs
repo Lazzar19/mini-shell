@@ -8,7 +8,7 @@ use std::{
 };
 
 use rustyline::{
-    Config, Editor,
+    Config, Editor, Helper,
     config::{BellStyle, CompletionType},
     error::ReadlineError,
     history::{History, SearchDirection},
@@ -28,7 +28,7 @@ use completion_spec::{CompleteLine, CompletionSpecs};
 use declare::{DeclareLine, Variables};
 use history::{HistoryLine, SessionHistory};
 use jobs::{JobTable, split_and, split_background};
-use parser::parse_command;
+use parser::{parse_command, Token};
 use pipeline::split_pipeline;
 use redirection::{Redirections, split_redirections};
 
@@ -42,6 +42,21 @@ fn history_entries(history: &dyn History) -> Vec<String> {
                 .map(|result| result.entry.into_owned())
         })
         .collect()
+}
+
+fn record_history<H: Helper, I: History>(
+    editor: &mut Editor<H, I>,
+    line: &str,
+    flushed: &mut usize,
+) {
+    let before = editor.history().len();
+    match editor.add_history_entry(line) {
+        Ok(added) => {
+            let after = editor.history().len();
+            *flushed = history::adjust_flushed(*flushed, before, added, after);
+        }
+        Err(error) => eprintln!("Error adding history entry: {}", error),
+    }
 }
 
 fn is_builtin(cmd: &str) -> bool {
@@ -139,11 +154,11 @@ fn locate_executable_files(command: &str) -> Option<PathBuf> {
     None
 }
 
-fn change_directory(args: &[String], redirections: &Redirections) {
+fn change_directory(args: &[String], redirections: &Redirections) -> bool {
     let directory = if args.is_empty() || args[0] == "~" {
         let Some(home) = env::var_os("HOME") else {
             let _ = redirections.write_stderr("cd: HOME is not set\n");
-            return;
+            return false;
         };
 
         PathBuf::from(home)
@@ -165,21 +180,47 @@ fn change_directory(args: &[String], redirections: &Redirections) {
             _ => format!("cd: {}: {}\n", directory.display(), error),
         };
         let _ = redirections.write_stderr(&message);
+        false
+    } else {
+        true
     }
 }
 
-fn func_type(command: &str, redirections: &Redirections) {
+fn func_type(command: &str, redirections: &Redirections) -> bool {
     if is_builtin(command) {
         let _ = redirections.write_stdout(&format!("{} is shell builtin\n", command));
-        return;
+        return true;
     }
 
     match locate_executable_files(command) {
         Some(path) => {
             let _ = redirections.write_stdout(&format!("{} is {}\n", command, path.display()));
+            true
         }
         None => {
             let _ = redirections.write_stderr(&format!("{}: not found\n", command));
+            false
+        }
+    }
+}
+
+fn print_pwd(redirections: &Redirections) -> bool {
+    match env::current_dir() {
+        Ok(path) => {
+            if let Err(error) = redirections.write_stdout(&format!("{}\n", path.display())) {
+                eprintln!("stdout redirect: {error}");
+                false
+            } else {
+                true
+            }
+        }
+        Err(error) => {
+            let message = match error.kind() {
+                ErrorKind::NotFound => "pwd: No such file or directory\n".to_string(),
+                _ => format!("pwd: {error}\n"),
+            };
+            let _ = redirections.write_stderr(&message);
+            false
         }
     }
 }
@@ -203,7 +244,7 @@ fn main() {
             eprintln!("Error adding history entry: {}", error);
         }
     }
-    let mut flushed = loaded.len();
+    let mut flushed = editor.history().len();
 
     loop {
         let finished = job_table.reap();
@@ -234,9 +275,7 @@ fn main() {
             continue;
         }
 
-        if let Err(error) = editor.add_history_entry(command) {
-            eprintln!("Error adding history entry: {}", error);
-        }
+        record_history(&mut editor, command, &mut flushed);
 
         let tokens = match parse_command(command) {
             Ok(tokens) => tokens,
@@ -293,9 +332,7 @@ fn main() {
         }
         flushed = history.flushed;
         for line in history.entries.iter().skip(recorded) {
-            if let Err(error) = editor.add_history_entry(line) {
-                eprintln!("Error adding history entry: {}", error);
-            }
+            record_history(&mut editor, line, &mut flushed);
         }
 
         if should_exit {
@@ -326,16 +363,18 @@ fn apply_history(args: &[String], history: &mut SessionHistory) -> HistoryLine {
             history.entries.extend(lines);
             HistoryLine::Append(Vec::new())
         }
-        HistoryLine::Synced => {
-            history.flushed = history.entries.len();
-            HistoryLine::Synced
+        HistoryLine::Synced { mark_flushed } => {
+            if mark_flushed {
+                history.flushed = history.entries.len();
+            }
+            HistoryLine::Synced { mark_flushed: false }
         }
         other => other,
     }
 }
 
 fn run_and_segment(
-    tokens: &[String],
+    tokens: &[Token],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
     variables: &Arc<Mutex<Variables>>,
@@ -370,7 +409,7 @@ fn run_and_segment(
 }
 
 fn execute_pipeline(
-    stages: &[Vec<String>],
+    stages: &[Vec<Token>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
     variables: &Arc<Mutex<Variables>>,
@@ -545,7 +584,14 @@ fn builtin_stdout_bytes(
         "echo" => Ok(format!("{}\n", tokens[1..].join(" ")).into_bytes()),
         "pwd" => match env::current_dir() {
             Ok(path) => Ok(format!("{}\n", path.display()).into_bytes()),
-            Err(_) => Err(()),
+            Err(error) => {
+                let message = match error.kind() {
+                    ErrorKind::NotFound => "pwd: No such file or directory\n".to_string(),
+                    _ => format!("pwd: {error}\n"),
+                };
+                let _ = std::io::stderr().write_all(message.as_bytes());
+                Ok(Vec::new())
+            }
         },
         "type" => {
             let mut output = Vec::new();
@@ -567,7 +613,7 @@ fn builtin_stdout_bytes(
         "jobs" => Ok(job_table.list().into_bytes()),
         "history" => match apply_history(&tokens[1..], history) {
             HistoryLine::Stdout(listing) => Ok(listing.into_bytes()),
-            HistoryLine::Append(_) | HistoryLine::Synced => Ok(Vec::new()),
+            HistoryLine::Append(_) | HistoryLine::Synced { .. } => Ok(Vec::new()),
             HistoryLine::Stderr(error) => {
                 let _ = std::io::stderr().write_all(error.as_bytes());
                 Err(())
@@ -636,20 +682,16 @@ fn run_segment(
             }
         }
         "type" => {
+            let mut ok = true;
             for arg in &tokens[1..] {
-                func_type(arg, redirections);
+                if !func_type(arg, redirections) {
+                    ok = false;
+                }
             }
-            Step::Next(true)
+            Step::Next(ok)
         }
-        "pwd" => {
-            let _ =
-                redirections.write_stdout(&format!("{}\n", env::current_dir().unwrap().display()));
-            Step::Next(true)
-        }
-        "cd" => {
-            change_directory(&tokens[1..], redirections);
-            Step::Next(true)
-        }
+        "pwd" => Step::Next(print_pwd(redirections)),
+        "cd" => Step::Next(change_directory(&tokens[1..], redirections)),
         "jobs" => {
             let listing = job_table.list();
             if !listing.is_empty()
@@ -669,7 +711,7 @@ fn run_segment(
                 }
                 Step::Next(true)
             }
-            HistoryLine::Append(_) | HistoryLine::Synced => Step::Next(true),
+            HistoryLine::Append(_) | HistoryLine::Synced { .. } => Step::Next(true),
             HistoryLine::Stderr(error) => {
                 if let Err(write_error) = redirections.write_stderr(&error) {
                     eprintln!("history: {write_error}");
@@ -692,16 +734,21 @@ fn run_segment(
             Step::Next(ok)
         },
         "complete" => {
+            let mut ok = true;
             for line in completion_spec::run(&tokens[1..], &mut specs.lock().unwrap()) {
                 let result = match &line {
                     CompleteLine::Stdout(text) => redirections.write_stdout(text),
-                    CompleteLine::Stderr(text) => redirections.write_stderr(text),
+                    CompleteLine::Stderr(text) => {
+                        ok = false;
+                        redirections.write_stderr(text)
+                    }
                 };
                 if let Err(error) = result {
                     eprintln!("complete: {error}");
+                    return Step::Next(false);
                 }
             }
-            Step::Next(true)
+            Step::Next(ok)
         }
         _ => Step::Next(execute_non_builtin_commands(
             tokens,
@@ -713,8 +760,8 @@ fn run_segment(
 }
 
 fn start_background(
-    tokens: &[String],
-    segments: &[Vec<String>],
+    tokens: &[Token],
+    segments: &[Vec<Token>],
     job_table: &mut JobTable,
     specs: &Arc<Mutex<CompletionSpecs>>,
     variables: &Arc<Mutex<Variables>>,
@@ -732,7 +779,11 @@ fn start_background(
         return;
     }
 
-    let command_line = tokens.join(" ");
+    let command_line = tokens
+        .iter()
+        .map(Token::display_text)
+        .collect::<Vec<_>>()
+        .join(" ");
     match unsafe { libc::fork() } {
         -1 => {
             eprintln!("failed to fork background job");
