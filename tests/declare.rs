@@ -88,3 +88,18 @@ fn missing_braced_variables_expand_to_empty() {
         "expected a second line that is just world from a missing name, got {stdout:?}"
     );
 }
+
+#[test]
+fn single_quotes_keep_dollar_and_operators_literal() {
+    let (stdout, _) = run_shell(
+        "declare NAME=value\necho '$NAME'\necho 'hello | wc'\nexit\n",
+    );
+    assert!(
+        stdout.contains("$NAME"),
+        "expected single quotes to protect $, got {stdout:?}"
+    );
+    assert!(
+        stdout.contains("hello | wc"),
+        "expected single quotes to protect |, got {stdout:?}"
+    );
+}
